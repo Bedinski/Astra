@@ -8,6 +8,7 @@ import { Motion } from './sensors.js'
 import { Drone } from './sound.js'
 import { UI } from './ui.js'
 import { S, store, calm } from './state.js'
+import { filterFor, init as initSeeing } from './tonight.js'
 
 const $ = s => document.querySelector(s)
 const glc = $('#gl'), ov = $('#ov'), cx = ov.getContext('2d')
@@ -26,6 +27,13 @@ export function glideTo(ms, live = false) {
   if (calm || Math.abs(ms - S.t) > 40 * 864e5) { setTime(ms, live); if (!live) S.rate = 0; return }
   S.live = false; S.rate = 0; S.glide = { a: S.t, b: ms, t0: performance.now(), ms: clamp(500 + Math.abs(ms - S.t) / 3e4, 600, 1800), live }
 }
+/** Show only what bare eyes or a small telescope would really pick up. kind: 'eye', 'scope' or null for everything. */
+export function only(kind, ms, live = true) {
+  const b = $('#only'); if (!kind) { S.only = null; sky.only(null); b.hidden = true; return }
+  if (S.focus.want) focusDepth(S.focus.to, false)
+  if (!live) glideTo(ms); S.only = filterFor(kind, ms); sky.only(S.only.ids); b.hidden = false; b.firstElementChild.textContent = kind === 'eye' ? 'By eye' : 'Small telescope'
+  if (S.mode !== 'motion' && S.only.first) { S.resume = false; flyTo(S.only.first, 70); setTimeout(() => { S.follow = null }, 1700) }
+}
 export const saveShow = () => store.set('show', S.show)
 export const enuOf = dir => apply(frame.toENU, dir)
 export const altAz = dir => { const e = enuOf(dir), [a, h] = [mod(Math.atan2(e[0], e[1]) * R2D, 360), Math.asin(clamp(e[2], -1, 1)) * R2D]; return { az: a, alt: h } }
@@ -39,6 +47,7 @@ function updateSolar(now) {
     ss.moons = E.galilean(jd(), ss.jupiter)
     ;['io', 'europa', 'ganymede', 'callisto'].forEach((k, i) => { const o = C.byId.get(k), p = add(ss.jupiter.pos, ss.moons[i]); o.dir = norm(p); o.ly = len(p) / E.LY_AU; o.t = railT(o.ly); o.mag = [5, 5.3, 4.6, 5.7][i] })
   }
+  if (S.only && !S.glide && Math.abs(S.t - S.only.at) > 5 * 6e4) { S.only = filterFor(S.only.kind, S.t); sky.only(S.only.ids) }
   if (now - minorAt > (S.live ? 4000 : 120) || !minorDir) { minorAt = now; updateMinor() }
 }
 function updateMinor() {
@@ -80,7 +89,7 @@ export function flyTo(o, fov, ms = 1500) {
   S.vel = [0, 0]; S.fly = { o, t0: performance.now(), ms: calm ? 1 : ms, q0: S.q, f0: S.fov, f1: fov ?? S.fov }; S.follow = o
 }
 export function setFov(f) { S.fov = clamp(f, .25, 105) }
-const limMag = () => 6.4 + 3.1 * smooth(0, 1, Math.log(75 / Math.max(S.fov, 2)) / Math.log(30))
+const limMag = () => S.only?.kind === 'eye' ? S.only.lim - 1.3 : 6.4 + 3.1 * smooth(0, 1, Math.log(75 / Math.max(S.fov, 2)) / Math.log(30))
 
 function updateCamera(dt, now) {
   let target
@@ -122,17 +131,19 @@ export const axesOf = (k, b) => {
 }
 function bodies() {
   const out = [], ppr = H / (2 * Math.tan(S.fov * D2R / 2)), AU = E.AU_KM
+  const eye = S.only?.kind === 'eye'
   const put = (k, minPx) => {
+    if (S.only && k !== 'sun' && !S.only.ids.has(C.byId.get(k))) return; if (eye && k !== 'sun' && k !== 'moon') { minPx = Math.max(5, minPx * .45) }
     const b = ss[k], size = Math.asin(b.r / (b.dist * AU)), o = C.byId.get(k), big = size * ppr * 2
     out.push({ dir: b.dir, model: o.look, size, minPx, sun: k === 'sun' ? null : norm(mul(b.helio, -1)), axes: k === 'sun' ? null : axesOf(k, b), t: o.t, dist: b.dist, fit: k === 'sun' ? .413 : k === 'saturn' ? .42 : k === 'uranus' ? .46 : .82, gain: k === 'sun' ? 1 : lerp(k === 'moon' ? 1.15 : k === 'venus' ? 3 : { uranus: 1.05, neptune: 1, pluto: .9 }[k] ?? 1.9, 1, smooth(minPx, minPx * 5, big)), earthshine: k === 'moon' ? .035 * (1 - b.phase) : 0 })
   }
   for (const k in PX) put(k, PX[k])
   const js = Math.asin(ss.jupiter.r / (ss.jupiter.dist * AU)) * ppr * 2, ex = Math.max(1, PX.jupiter / js)
-  if (ex < 9) ['io', 'europa', 'ganymede', 'callisto'].forEach((k, i) => {
+  if (ex < 9 && !eye && (!S.only || S.only.ids.has(C.byId.get('jupiter')))) ['io', 'europa', 'ganymede', 'callisto'].forEach((k, i) => {
     const p = add(ss.jupiter.pos, mul(ss.moons[i], ex)), d = len(p), o = C.byId.get(k), dir = norm(p); o.shown = dir
     out.push({ dir, model: o.look, size: [1821, 1561, 2634, 2410][i] / (d * AU), minPx: 3.4, sun: norm(mul(ss.jupiter.helio, -1)), t: o.t, dist: d, fit: .82, gain: 1.6 })
   })
-  C.minor.filter(o => (o.comet && o.mag < 11.5 && len(o.helio) < 4) || (o.prio >= 5 && S.fov < 30)).sort((a, b) => a.mag - b.mag).slice(0, 7).forEach(o => out.push({ dir: o.dir, model: o.look, size: 0, minPx: o.comet ? 60 : 16, sun: norm(mul(o.helio, -1)), t: o.t, dist: o.ly * E.LY_AU, fit: .82, gain: 1 }))
+  if (!S.only) C.minor.filter(o => (o.comet && o.mag < 11.5 && len(o.helio) < 4) || (o.prio >= 5 && S.fov < 30)).sort((a, b) => a.mag - b.mag).slice(0, 7).forEach(o => out.push({ dir: o.dir, model: o.look, size: 0, minPx: o.comet ? 60 : 16, sun: norm(mul(o.helio, -1)), t: o.t, dist: o.ly * E.LY_AU, fit: .82, gain: 1 }))
   return out.sort((a, b) => b.dist - a.dist)
 }
 
@@ -143,6 +154,7 @@ const fades = new Map()
 let activeCon = -1, conAt = 0
 
 function eligible(o, thr, lim) {
+  if (S.only) { if (o.type === 'constellation') return -99; if (!S.only.ids.has(o) && !(S.only.kind === 'eye' && o.star !== undefined && o.mag < S.only.lim - .4 && o.mag < 2.6)) return -99; return Math.max(o.prio, 7) + (S.only.ids.has(o) ? 4 : 0) - thr }
   if (o.type === 'planetmoon' && !(S.fov < 9)) return -99
   const f = S.focus, w = Math.exp(-(((o.t - f.t) / (f.w * 1.15)) ** 2)); let p = o.prio + f.on * (w * 7.5 - (1 - w) * 12)
   if (o.type === 'constellation') p = -99; if (o.lyKnown === false) p -= f.on * 20
@@ -197,7 +209,7 @@ function overlay(now, dt) {
   }
   if (best !== S.near) { S.near = best; ui.chip(S.guide ? null : best); if (best && S.mode === 'motion' && best.prio > 6) navigator.vibrate?.(8) }
   cand.sort((a, b) => b[0] - a[0])
-  cx.globalAlpha = vis; const boxes = [[W - 62, H * .18, W, H * .79], ...(S.near ? [[ret[0] - 22, ret[1] - 22, ret[0] + 22, ret[1] + 22]] : []), [0, 0, W, 60], [0, H - 96, W, H], ...(S.guide ? [[W / 2 - 78, H / 2 - 78, W / 2 + 78, H / 2 + 78]] : []), ...((S.near || S.guide) && !S.quiet ? [ui.chipBox()] : []), ...ui.markBox(), ...discs], live = new Set(), max = (W > 700 ? 60 : 30) * (S.focus.on > .5 ? .45 : 1)
+  cx.globalAlpha = vis; const boxes = [[W - 62, H * .18, W, H * .79], ...(S.near ? [[ret[0] - 22, ret[1] - 22, ret[0] + 22, ret[1] + 22]] : []), [0, 0, W, 60], [0, H - 96, W, H], ...(S.guide ? [[W / 2 - 78, H / 2 - 78, W / 2 + 78, H / 2 + 78]] : []), ...((S.near || S.guide) && !S.quiet ? [ui.chipBox()] : []), ...ui.markBox(), ...(S.only ? [[0, 60, 190, 118]] : []), ...discs], live = new Set(), max = (W > 700 ? 60 : 30) * (S.focus.on > .5 ? .45 : 1)
   if (S.show.names) for (const [, o, p] of cand) {
     if (live.size > max) break
     const main = o.prio >= 7, two = S.focus.on > .5 && o.ly, q = plate(o.name, main ? 17 : 15, main ? 650 : 550, inkFor(o.t, main)), old = fades.get(o), gap = standOff(o, o === S.near && bs < 40)
@@ -339,7 +351,7 @@ function tick(now) {
   const fw = mul(c2w.map(r => r[2]), -1), pc = clamp(lyAt(f.t) / 3.26, 6, 2500), look = smooth(-.18, -.55, fwd[2])
   sky.render({
     c2w, enu: frame.toENU, fov: S.fov * D2R, time: now / 1000 % 3600, sunENU: apply(frame.toENU, ss.sun.dir), focus: f, shift: calm ? [0, 0, 0] : mul(fw, -S.warp * pc * .9), lim: limMag() + f.on * .8,
-    dpr: sky.h / H, bodies: S.show.planets === false ? [] : bodies(), show: S.show, con: activeCon, orbits: f.on * smooth(.34, .2, f.t), hero, ar: S.ar, red: S.red, lookDown: look, fast: S.ready
+    dpr: sky.h / H, bodies: S.show.planets === false ? [] : bodies(), show: S.only ? { ...S.show, deep: true, minor: false, milky: S.show.milky && S.only.lim > 5.4 } : S.show, dim: S.only?.kind === 'eye' ? .45 : undefined, con: activeCon, orbits: f.on * smooth(.34, .2, f.t), hero, ar: S.ar, red: S.red, lookDown: look, fast: S.ready
   })
   overlay(now, dt); ui.frame(now, dt)
   if (shot) { const s = shot; shot = null; s() }
@@ -361,7 +373,7 @@ export function thumb(o, canvas, opt = {}) {
   const m = lookOf(o); if (!m) return
   if (o.id === 'moon' && !opt.rot) { // the real Moon: tonight's phase and face, tilted the way it hangs in your sky
     const b = ss.moon, z = mul(b.dir, -1), x = norm(cross(frame.up ?? frame.toENU[2], z)), y = cross(z, x), view = v => [dot(v, x), dot(v, y), dot(v, z)]
-    opt = { light: view(norm(mul(b.helio, -1))), rot: axesOf('moon', b).map(view) }
+    opt = { light: opt.full ? [.3, .3, .9] : view(norm(mul(b.helio, -1))), rot: axesOf('moon', b).map(view) }
   }
   const gl = sky.gl, n = 184; thumb.t ??= sky.tile ? { w: 256, h: 256, fb: sky.tile.fb, tex: sky.tile.tex } : null; if (!thumb.t) return
   gl.bindFramebuffer(gl.FRAMEBUFFER, thumb.t.fb); gl.viewport(0, 0, 256, 256); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -414,7 +426,7 @@ async function main() {
   // nearest and most famous first, so they are painted by the time you look
   const pr = new Map(C.sprites.map(s => [s.layer, -s.o.prio])); C.sprites.forEach(s => pr.set(s.layer, Math.min(pr.get(s.layer), -s.o.prio))); sky.queue.sort((a, b) => pr.get(a) - pr.get(b))
   const segs = []; C.cons.forEach((c, id) => c.lines.forEach(l => { for (let i = 1; i < l.length; i++) segs.push({ a: sph(...l[i - 1]), b: sph(...l[i]), kind: 0, id, alpha: 1, gap: true }) })); sky.setLines('con', segs)
-  ui = new UI(C); Promise.all([400, 550, 650].map(w => document.fonts?.load(`${w} 16px Figtree`))).finally(() => { fontsIn = true }); resize(); addEventListener('resize', resize); setLocation(S.loc.lat, S.loc.lon, S.loc.rough)
+  initSeeing(C); ui = new UI(C); Promise.all([400, 550, 650].map(w => document.fonts?.load(`${w} 16px Figtree`))).finally(() => { fontsIn = true }); resize(); addEventListener('resize', resize); setLocation(S.loc.lat, S.loc.lon, S.loc.rough)
   glc.addEventListener('webglcontextlost', e => { e.preventDefault(); setTimeout(() => location.reload(), 400) })
   // open on the galactic centre if it is up, otherwise the brightest part of the Milky Way above the horizon
   updateSolar(0); const mw = [[266, -29], [275, -14], [310, 41], [15, 61], [95, 15], [130, -46], [190, -61]].map(p => altAz(sph(...p))).sort((a, b) => Math.min(b.alt, 40) - Math.min(a.alt, 40))[0]; S.az = mw.az; S.alt = clamp(mw.alt - 4, 14, 60)

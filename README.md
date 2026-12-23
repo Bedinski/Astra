@@ -9,6 +9,7 @@ Astra is a web app. There is nothing to install, no account and no paid service 
 ## What it does
 
 - **Points where you point.** Compass, gyroscope and location line the sky up with your surroundings. You can also explore by touch, or lay the sky over the camera.
+- **Tells you what is really visible.** **See now** weighs twilight, moonlight, town glow, haze and the hourly cloud forecast, then lists what you can pick out by eye or in a small telescope, with a plain note on what each one looks like. One tap shows only those in the sky.
 - **Shows distance as a place you can go.** Drag the depth rail, or touch one of the well-known objects along it, to pull focus from the solar system out through nearby stars, the Milky Way and its neighbours to the deep universe. Near things are ice blue and far things redden, the way light does as space stretches.
 - **Goes well past stars.** 83,509 stars, about 3,300 nebulae, clusters and galaxies, 477 asteroids and comets, and a hand-written set of black holes, supernovae, pulsars, quasars, exoplanet hosts and interstellar visitors.
 - **Lets you look closely.** Tap anything for a live 3D close-up you can turn with a finger, how far away it is, and what was happening on Earth when its light set out.
@@ -44,6 +45,7 @@ Motion sensors and the camera need HTTPS, so test those on the published site. `
 | Constellation figures, Milky Way outline | [d3-celestial](https://github.com/ofrohn/d3-celestial) | BSD 3-Clause |
 | Asteroid and comet orbits | Minor Planet Center, via [Stellarium](https://github.com/Stellarium/stellarium) | |
 | Planetary theory, magnetic model | VSOP87 (Bretagnon and Francou), WMM2025 (NOAA/NCEI) | |
+| Cloud forecast | [Open-Meteo](https://open-meteo.com), fetched live with your position rounded to about 10 km | CC BY 4.0 |
 | City names | [GeoNames](https://www.geonames.org), via [all-the-cities](https://github.com/zeke/all-the-cities) | CC BY 4.0 |
 | Typefaces | [Figtree](https://github.com/erikdkennedy/figtree), [Jost](https://github.com/indestructible-type/Jost) | SIL OFL 1.1 |
 

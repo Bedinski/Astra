@@ -1,5 +1,6 @@
 import * as A from './app.js'
 import * as E from './astro/ephem.js'
+import { panel, looks } from './tonight.js'
 import { S, store } from './state.js'
 import { I } from './icons.js'
 import { TYPES, CATEGORIES } from './catalog.js'
@@ -22,7 +23,7 @@ export class UI {
   constructor(C) {
     this.C = C; this.sheet = $('#sheet'); this.body = this.sheet.querySelector('.body'); this.jobs = []; this.pics = new Map(); this.kind = ''; this.cat = ''; this.q = ''
     C.list.forEach(o => { o.key = plain([o.name, ...(o.alt ?? []), o.cons !== undefined ? '' : ''].join(' ').replace(/\b(NGC|IC|M) (\d+)/g, '$1 $2 $1$2')) })
-    const lab = { search: 'Search', tonight: 'Tonight', journeys: 'Journeys', view: 'View' }
+    const lab = { search: 'Search', tonight: 'See now', journeys: 'Journeys', view: 'View' }
     document.querySelectorAll('#dock [data-p]').forEach(b => { b.innerHTML = `${I[b.dataset.p]}<span>${lab[b.dataset.p]}</span>`; b.onclick = () => this.panel(b.dataset.p) })
     $('#where').prepend(el('span', 'ic', I.time)); $('#where').onclick = () => this.panel('time'); $('#now').onclick = () => A.glideTo(Date.now(), true)
     $('#btn-cam').innerHTML = I.cam; $('#btn-cam').hidden = !navigator.mediaDevices?.getUserMedia || !touch(); $('#btn-cam').onclick = () => this.camera()
@@ -71,7 +72,7 @@ export class UI {
       if (this.kind === 'time') this.drawTime()
       if (this.kind === 'detail' && S.sel && now - (this.nowAt ?? 0) > 2000) { this.nowAt = now; this.liveNow() }
     }
-    if (this.jobs.length && !S.hero && !S.fly) { const [o, c, cb] = this.jobs.shift(); if (cb || c.isConnected) { A.thumb(o, c); if (c.width > 1) { this.pics.set(o.id, c); if (this.pics.size > 140) this.pics.delete(this.pics.keys().next().value) } cb?.(c) } }
+    if (this.jobs.length && !S.hero && !S.fly) { const [o, c, cb, opt] = this.jobs.shift(); if (cb || c.isConnected) { A.thumb(o, c, opt); if (c.width > 1 && !opt) { this.pics.set(o.id, c); if (this.pics.size > 140) this.pics.delete(this.pics.keys().next().value) } cb?.(c) } }
   }
   kindOf(o) {
     if (o.facts?.Kind && o.type !== 'neutron') return o.facts.Kind.split(',')[0]
@@ -103,6 +104,7 @@ export class UI {
       const m = e.key === 'Home' ? M[0] : e.key === 'End' ? M.at(-1) : d > 0 ? M.find(m => m.o.t > t + .001) ?? M.at(-1) : M.findLast(m => m.o.t < t - .001) ?? M[0]
       S.sweep = false; A.focusDepth(m.o.t); this.railOpen(true); this.readout(true); this.linger()
     }
+    $('#only').onclick = () => A.only(null)
     $('#rail-all').onclick = () => { S.sweep = false; A.focusDepth(S.focus.to, false); this.railOpen(false); this.readout(false) }
     $('#mark').onclick = () => this.mark && this.goMark(this.mark)
     this.buildMarks(); addEventListener('resize', () => this.buildMarks())
@@ -113,8 +115,8 @@ export class UI {
     this.few = few; this.marks = LANDMARKS.filter(l => (l[2] || !few) && this.C.byId.get(l[0])?.t !== undefined).map(l => ({ o: this.C.byId.get(l[0]), name: l[1] })); const n = this.marks.length; this.railJobs = []
     box.replaceChildren(...this.marks.map((m, i) => {
       const e = m.el = el('span', 'mk', `<canvas></canvas><b>${esc(m.name)}</b>`), c = e.firstChild; e.style.bottom = `${slot(i, n) * 100}%`; e.style.setProperty('--c', depthColor(m.o.t))
-      const paint = p => { const k = p.width * ({ galaxy: .27, nebula: .17, remnant: .15 }[m.o.type] ?? .09); c.width = c.height = 78; c.getContext('2d').drawImage(p, k, k, p.width - 2 * k, p.height - 2 * k, 0, 0, 78, 78) }, have = this.pics.get(m.o.id)
-      if (have) paint(have); else this.railJobs.push([m.o, el('canvas'), paint]); return e
+      const paint = p => { const k = p.width * ({ galaxy: .27, nebula: .17, remnant: .15 }[m.o.type] ?? .09); c.width = c.height = 78; c.getContext('2d').drawImage(p, k, k, p.width - 2 * k, p.height - 2 * k, 0, 0, 78, 78) }, moon = m.o.id === 'moon', have = !moon && this.pics.get(m.o.id)
+      if (have) paint(have); else this.railJobs.push([m.o, el('canvas'), paint, moon ? { full: true } : undefined]); return e
     }))
     const ts = this.depths(); r.querySelector('.track').style.background = `linear-gradient(to top,${Array.from({ length: 13 }, (_, i) => depthColor(toDepth(ts, i / 12))).join(',')})`; this.rail()
   }
@@ -219,6 +221,7 @@ export class UI {
       n.append(el('p', 'jline', esc(j.stops[i][1]))); pv.setAttribute('aria-label', 'Previous stop'); pv.disabled = !i; pv.onclick = () => this.step(j, i - 1); go.onclick = () => nx ? this.step(j, i + 1) : this.closeSheet(); w.append(pv, go); n.append(w)
     }
     n.append(el('p', 'story', esc(o.text ?? this.autoText(o, info))))
+    const lk = !J && looks(o); if (lk) n.append(el('div', 'looks', [['By eye', lk.eye], ['Small telescope', lk.scope]].filter(x => x[1]).map(x => `<p><b>${x[0]}</b>${esc(x[1][1])}</p>`).join('')))
     const acts = el('div', 'acts'), a1 = el('button', J ? 'second' : 'primary', `${I.target}${S.mode === 'motion' || matchMedia('(pointer: coarse)').matches ? 'Find in sky' : 'Show in sky'}`), a2 = el('button', 'second', `${I.share}Share`)
     a1.onclick = async () => { const coarse = matchMedia('(pointer: coarse)').matches; this.closeSheet(); if (coarse && S.mode !== 'motion') await A.followPhone(true); A.guideTo(o) }; a2.onclick = () => this.share(o); acts.append(a1, a2); n.append(acts)
     this.nowBox = el('div', 'now'); n.append(this.nowBox)
@@ -257,20 +260,14 @@ export class UI {
   alignTo(o) { this.closeSheet(); this.bannerFn = () => { const v = A.viewENU(), az = Math.atan2(v[0], v[1]) * 180 / Math.PI; A.motion.user += angDiff(A.altAz(o.dir).az, az); A.toast('Lined up.') }; this.guide(o.name, 'Aim the ring at the real one') }
 
   // ------------------------------------------------------------ tonight
-  tonight() {
-    const C = this.C, now = A.jd(), { lat, lon } = S.loc, sun = E.riseSet(this.dirAt(C.byId.get('sun')), now, lat, lon, -.833), moon = C.byId.get('moon'), ss = A.ephem(), sunAlt = A.altAz(ss.sun.dir).alt
-    const dark = sunAlt < -9, at = dark ? now : sun.set ? sun.set + 1.4 / 24 : now, f = E.observerFrame(at, lat, lon), altAt = d => E.altitude(d, f.up), azAt = d => (Math.atan2(d[0] * f.east[0] + d[1] * f.east[1] + d[2] * f.east[2], d[0] * f.north[0] + d[1] * f.north[1] + d[2] * f.north[2]) * 180 / Math.PI + 360) % 360
-    const n = el('div', '', `<h2>${dark ? 'Up right now' : 'Coming up tonight'}</h2><p class="lead">${dark ? (sun.rise ? `Sunrise at ${clock(sun.rise)}.` : 'The Sun stays down today.') : sun.set ? `Sunset at ${clock(sun.set)}. Properly dark by about ${clock(sun.set + 1.4 / 24)}.` : 'The Sun does not set today, so look for the Moon and planets.'}</p>`)
-    const mr = E.riseSet(this.dirAt(moon), now, lat, lon, .125), m = el('button', 'moonrow'), mc = el('canvas'); m.style.cssText += ';text-align:left;width:100%'; m.append(mc, el('div', '', `<b style="font-weight:500;font-size:20px">${this.phaseName(ss.moon)}</b><p class="then">${Math.round(ss.moon.phase * 100)}% lit. ${A.altAz(moon.dir).alt > 0 ? (mr.set ? `Sets at ${clock(mr.set)}.` : '') : mr.rise ? `Rises at ${clock(mr.rise)}.` : ''} ${ss.moon.phase > .7 ? 'Its glare will hide faint things.' : ss.moon.phase < .2 ? 'A dark night, good for galaxies.' : ''}</p>`)); m.onclick = () => A.open(moon); n.append(m); requestAnimationFrame(() => A.thumb(moon, mc))
-    // events
+  tonight() { panel(this) }
+  /** meteor showers and close pairings on that night */
+  events(n, ms) {
+    const C = this.C, now = E.jdOf(ms), f = E.observerFrame(now, S.loc.lat, S.loc.lon), ss = E.solarSystem(now, f.pos), altAt = d => E.altitude(d, f.up), azAt = d => (Math.atan2(dot(d, f.east), dot(d, f.north)) * 180 / Math.PI + 360) % 360
     const ev = [], names = ['moon', 'mercury', 'venus', 'mars', 'jupiter', 'saturn']; for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) { const s = sep(ss[names[i]].dir, ss[names[j]].dir); if (s < 6 && altAt(ss[names[i]].dir) > 0) ev.push([`${C.byId.get(names[i]).name} and ${C.byId.get(names[j]).name} are close together`, `Only ${s.toFixed(1)}° apart in the ${wind(azAt(ss[names[i]].dir))}.`, C.byId.get(names[j])]) }
-    const d = new Date(S.t), doy = (mo, da) => mo * 31 + da, td = doy(d.getMonth() + 1, d.getDate())
+    const d = new Date(ms), doy = (mo, da) => mo * 31 + da, td = doy(d.getMonth() + 1, d.getDate())
     for (const s of C.showers) { const a = doy(...s.from), b = doy(...s.to), wrap = a > b; if (wrap ? td >= a || td <= b : td >= a && td <= b) { const pk = new Date(d.getFullYear() + (wrap && td >= a && s.peak[0] < 6 ? 1 : 0), s.peak[0] - 1, s.peak[1]), dd = Math.round((pk - d) / 864e5); ev.push([`${s.name} meteor shower`, `${dd > 1 ? `Peaks in ${dd} days` : dd >= -1 ? 'Peaking now' : 'Past its peak'}, up to ${s.rate} an hour. From ${s.src}.`, { shower: s }]) } }
-    if (ev.length) { n.append(el('h3', '', 'Worth catching')); for (const [a, b, o] of ev) { const r = el('button', 'row', `<span class="ph">${I.tonight}</span><span><b>${a}</b><small>${b}</small></span>`); r.onclick = () => { if (o.shower) { const w = { dir: o.shower.dir, name: o.shower.name, t: .1, prio: 9 }; this.closeSheet(); if (S.mode === 'motion') return A.guideTo(w); A.flyTo(w, 60); A.toast(`${o.shower.name} seem to stream from here.`); setTimeout(() => { S.follow = null }, 2500) } else A.open(o) }; n.append(r) } }
-    const pl = ['mercury', 'venus', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune'].map(k => C.byId.get(k)).filter(o => altAt(o.dir) > 3)
-    n.append(el('h3', '', 'Planets')); if (pl.length) pl.forEach(o => n.append(this.row(o, `${Math.round(altAt(o.dir))}° up in the ${wind(azAt(o.dir))}${dark ? '' : ' after dark'}`))); else n.append(el('p', 'lead', 'None are up at that hour. Drag time forward to find when they rise.'))
-    const best = C.list.filter(o => o.prio >= 6 && o.mag < 9.6 && !o.eph && !o.o && altAt(o.dir) > 22).sort((a, b) => b.prio + altAt(b.dir) / 30 - a.prio - altAt(a.dir) / 30), pick = [], cnt = {}; for (const o of best) { const c = TYPES[o.type][1]; if ((cnt[c] = (cnt[c] ?? 0) + 1) <= 3) pick.push(o); if (pick.length > 11) break }
-    n.append(el('h3', '', 'Best of the deep sky')); pick.forEach(o => n.append(this.row(o))); this.show('tonight', n)
+    if (ev.length) { n.append(el('h3', '', 'Also happening')); for (const [a, b, o] of ev) { const r = el('button', 'row', `<span class="ph">${I.tonight}</span><span><b>${a}</b><small>${b}</small></span>`); r.onclick = () => { if (o.shower) { const w = { dir: o.shower.dir, name: o.shower.name, t: .1, prio: 9 }; this.closeSheet(); if (S.mode === 'motion') return A.guideTo(w); A.flyTo(w, 60); A.toast(`${o.shower.name} seem to stream from here.`); setTimeout(() => { S.follow = null }, 2500) } else A.open(o) }; n.append(r) } }
   }
   // ------------------------------------------------------------ time
   time() {
@@ -305,7 +302,7 @@ export class UI {
     const L = S.loc, link = (icon, a, b, f) => { const r = el('button', 'link', `${icon}<span><b>${esc(a)}</b><small>${esc(b)}</small></span>${I.next}`); r.onclick = f; return r }
     n.append(quick, el('h3', '', 'Show in the sky'), tiles, el('h3', '', 'Your sky'), link(I.place, this.placeText(), L.rough ? 'Guessed from your time zone. Tap to set it.' : L.manual ? 'Chosen by you' : 'From your phone', () => this.place()))
     if (touch()) n.append(link(I.compass, 'Line up the sky', 'If it looks turned to one side', () => { if (S.mode !== 'motion') A.followPhone(); this.align() }))
-    const ab = el('details', 'about', '<summary>About Astra</summary>'); ab.append(el('p', 'credits', `Astra computes the Sun, Moon, planets, ${this.C.minor.length} asteroids and comets and ${this.C.stars.n.toLocaleString('en')} stars on your device, to well within what the eye can tell. Planets and deep-sky objects are drawn larger than life until you zoom in, and every picture is painted by code, guided by what telescopes have seen. Nothing is tracked or sent anywhere.`), el('p', 'credits', 'Catalogues: <a href="https://github.com/astronexus/HYG-Database" target="_blank" rel="noopener">HYG 4.1</a> and <a href="https://github.com/mattiaverga/OpenNGC" target="_blank" rel="noopener">OpenNGC</a> (CC BY-SA 4.0), constellation figures from <a href="https://github.com/ofrohn/d3-celestial" target="_blank" rel="noopener">d3-celestial</a> (BSD), orbital elements from the Minor Planet Center via Stellarium, planetary theory VSOP87, magnetic model WMM2025, city names from <a href="https://www.geonames.org" target="_blank" rel="noopener">GeoNames</a> (CC BY 4.0). Typefaces: Figtree and Jost (OFL).')); ab.lastChild.style.marginTop = '10px'; n.append(ab)
+    const ab = el('details', 'about', '<summary>About Astra</summary>'); ab.append(el('p', 'credits', `Astra computes the Sun, Moon, planets, ${this.C.minor.length} asteroids and comets and ${this.C.stars.n.toLocaleString('en')} stars on your device, to well within what the eye can tell. Planets and deep-sky objects are drawn larger than life until you zoom in, and every picture is painted by code, guided by what telescopes have seen. Nothing about you is tracked. To check for cloud, See now sends your position, rounded to about 10 km, to the free Open-Meteo weather service. Nothing else leaves your device.`), el('p', 'credits', 'Catalogues: <a href="https://github.com/astronexus/HYG-Database" target="_blank" rel="noopener">HYG 4.1</a> and <a href="https://github.com/mattiaverga/OpenNGC" target="_blank" rel="noopener">OpenNGC</a> (CC BY-SA 4.0), constellation figures from <a href="https://github.com/ofrohn/d3-celestial" target="_blank" rel="noopener">d3-celestial</a> (BSD), orbital elements from the Minor Planet Center via Stellarium, planetary theory VSOP87, magnetic model WMM2025, city names from <a href="https://www.geonames.org" target="_blank" rel="noopener">GeoNames</a> (CC BY 4.0). Typefaces: Figtree and Jost (OFL).')); ab.lastChild.style.marginTop = '10px'; n.append(ab)
     this.show('view', n)
   }
   async cities() { return this.cityList ??= await fetch('data/cities.json').then(r => r.json()).catch(() => null) ?? undefined }

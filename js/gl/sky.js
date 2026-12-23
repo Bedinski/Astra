@@ -152,7 +152,14 @@ export class Sky {
     this.specs = specs; this.layers = layers; this.queue = specs.map((s, i) => i).slice(0, layers)
     const n = items.length, d = new Float32Array(n * 3), p = new Float32Array(n * 4), q = new Float32Array(n * 4)
     items.forEach((s, i) => { d.set(s.dir, i * 3); p.set([s.layer, s.size, s.minPx, s.t], i * 4); q.set([s.ratio, s.pa, s.gain, s.mag], i * 4) })
-    this.sprN = n; this.sprVAO = vao(gl, [{ loc: 0, size: 3, data: d, div: 1 }, { loc: 1, size: 4, data: p, div: 1 }, { loc: 2, size: 4, data: q, div: 1 }]); this.sprP = p
+    this.items = items; this.sprN = n; this.sprVAO = vao(gl, [{ loc: 0, size: 3, data: d, div: 1 }, { loc: 1, size: 4, data: p, div: 1 }, { loc: 2, size: 4, data: q, div: 1 }]); this.sprP = p
+  }
+  /** Draw only some of the pictures; null brings them all back. */
+  only(ids) {
+    const gl = this.gl; if (this.sub) { gl.deleteVertexArray(this.sub.a); this.sub.bufs.forEach(b => gl.deleteBuffer(b)); this.sub = null } if (!ids || !this.items) return
+    const it = this.items.filter(s => ids.has(s.o)), n = it.length, d = new Float32Array(n * 3 + 3), p = new Float32Array(n * 4 + 4), q = new Float32Array(n * 4 + 4)
+    it.forEach((s, i) => { d.set(s.dir, i * 3); p.set([s.layer, s.size, s.minPx, s.t], i * 4); q.set([s.ratio, s.pa, s.gain, -9], i * 4) })
+    this.sub = { n, ...vao(gl, [{ loc: 0, size: 3, data: d, div: 1 }, { loc: 1, size: 4, data: p, div: 1 }, { loc: 2, size: 4, data: q, div: 1 }]) }
   }
   /** Paints pending atlas tiles, a few per frame, so startup never stalls. */
   bake(count) {
@@ -195,9 +202,9 @@ export class Sky {
     })
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     if (this.sprVAO && f.show.deep) {
-      gl.bindVertexArray(this.sprVAO.a)
-      this.p.spr.use({ uNoise: this.N3, uAtlas: [2, gl.TEXTURE_2D_ARRAY, this.atlas], uV, uENU, uF: F, uPx: px * f.dpr, uLim: f.lim + 1.2, uAtm: atm, uGround: f.lookDown, uFocus: foc, uDim: f.ar ? .9 : 1 })
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.sprN)
+      gl.bindVertexArray(this.sub ? this.sub.a : this.sprVAO.a)
+      this.p.spr.use({ uNoise: this.N3, uAtlas: [2, gl.TEXTURE_2D_ARRAY, this.atlas], uV, uENU, uF: F, uPx: px * f.dpr, uLim: f.lim + 1.2, uAtm: atm, uGround: f.lookDown, uFocus: foc, uDim: f.dim ?? (f.ar ? .9 : 1) })
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.sub ? this.sub.n : this.sprN)
     }
     const line = (k, a, hi) => {
       const L = this.lines?.[k]; if (!L || a <= 0) return
