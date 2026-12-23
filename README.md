@@ -44,6 +44,7 @@ Motion sensors and the camera need HTTPS, so test those on the published site. `
 | Constellation figures, Milky Way outline | [d3-celestial](https://github.com/ofrohn/d3-celestial) | BSD 3-Clause |
 | Asteroid and comet orbits | Minor Planet Center, via [Stellarium](https://github.com/Stellarium/stellarium) | |
 | Planetary theory, magnetic model | VSOP87 (Bretagnon and Francou), WMM2025 (NOAA/NCEI) | |
-| Typeface | [Jost](https://github.com/indestructible-type/Jost) | SIL OFL 1.1 |
+| City names | [GeoNames](https://www.geonames.org), via [all-the-cities](https://github.com/zeke/all-the-cities) | CC BY 4.0 |
+| Typefaces | [Figtree](https://github.com/erikdkennedy/figtree), [Jost](https://github.com/indestructible-type/Jost) | SIL OFL 1.1 |
 
 The files in `data/` derived from HYG and OpenNGC are shared under CC BY-SA 4.0.

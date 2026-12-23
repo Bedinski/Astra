@@ -1,6 +1,6 @@
 import * as A from './app.js'
 import * as E from './astro/ephem.js'
-import { S } from './state.js'
+import { S, store } from './state.js'
 import { I } from './icons.js'
 import { TYPES, CATEGORIES } from './catalog.js'
 import { LAYERS, layerOf, lyAt, railT, depthColor, dist, shortDist, km, lightLeft, num } from './depth.js'
@@ -11,6 +11,7 @@ const $ = s => document.querySelector(s)
 const el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h !== undefined) e.innerHTML = h; return e }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 const WIND = ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'], ABBR = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
+const cap = t => t[0].toUpperCase() + t.slice(1), touch = () => matchMedia('(pointer: coarse)').matches
 const wind = (az, a = WIND) => a[Math.round(az / 45) % 8]
 const clock = j => new Date(E.msOf(j)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 const plain = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[’'ʻ`*]/g, '')
@@ -20,34 +21,55 @@ export class UI {
   constructor(C) {
     this.C = C; this.sheet = $('#sheet'); this.body = this.sheet.querySelector('.body'); this.jobs = []; this.pics = new Map(); this.kind = ''; this.cat = ''; this.q = ''
     C.list.forEach(o => { o.key = plain([o.name, ...(o.alt ?? []), o.cons !== undefined ? '' : ''].join(' ').replace(/\b(NGC|IC|M) (\d+)/g, '$1 $2 $1$2')) })
-    const lab = { search: 'Search', tonight: 'Tonight', journeys: 'Journeys', time: 'Time', view: 'View' }
-    document.querySelectorAll('#dock button').forEach(b => { b.innerHTML = `${I[b.dataset.p]}<span>${lab[b.dataset.p]}</span>`; b.setAttribute('aria-label', lab[b.dataset.p]); b.onclick = () => this.panel(b.dataset.p) })
-    $('#btn-cam').innerHTML = I.cam; $('#btn-shot').innerHTML = I.shot; $('#where').onclick = () => this.panel('time')
-    $('#btn-cam').hidden = !navigator.mediaDevices?.getUserMedia || !matchMedia('(pointer: coarse)').matches
-    $('#btn-cam').onclick = async e => e.currentTarget.setAttribute('aria-pressed', await A.toggleCamera())
-    $('#btn-shot').onclick = () => this.shoot()
-    $('#chip').onclick = () => S.near && A.open(S.near); $('#guide button').onclick = () => { S.guide = null; this.guide(null) }
-    $('#motion').onclick = () => S.mode === 'motion' ? A.freeLook() : A.followPhone(); this.motion()
+    const lab = { search: 'Search', tonight: 'Tonight', journeys: 'Journeys', view: 'View' }
+    document.querySelectorAll('#dock [data-p]').forEach(b => { b.innerHTML = `${I[b.dataset.p]}<span>${lab[b.dataset.p]}</span>`; b.onclick = () => this.panel(b.dataset.p) })
+    $('#where').prepend(el('span', 'ic', I.time)); $('#where').onclick = () => this.panel('time'); $('#now').onclick = () => A.glideTo(Date.now(), true)
+    $('#btn-cam').innerHTML = I.cam; $('#btn-cam').hidden = !navigator.mediaDevices?.getUserMedia || !touch(); $('#btn-cam').onclick = () => this.camera()
+    $('#chip').onclick = () => S.near && A.open(S.near); $('#guide button').onclick = () => { const f = this.bannerFn; this.bannerFn = null; S.guide = null; this.guide(null); f?.() }
+    $('#x').innerHTML = I.close; $('#x').onclick = () => this.closeSheet()
+    $('#motion').hidden = !touch(); $('#dock').classList.toggle('four', !touch()); $('#motion').onclick = () => S.mode === 'motion' ? A.freeLook() : A.followPhone(); this.motion()
     this.initRail(); this.initSheet(); addEventListener('popstate', () => { if (this.pushed) { this.pushed = false; this.closeSheet(true) } })
   }
   // ------------------------------------------------------------ small live parts
-  motion() { const m = $('#motion'), on = S.mode === 'motion'; m.hidden = on || !matchMedia('(pointer: coarse)').matches; m.innerHTML = `${I.compass}Follow phone`; m.setAttribute('aria-pressed', on) }
+  motion() { const m = $('#motion'), on = S.mode === 'motion'; m.innerHTML = `<i>${I.compass}</i><span>${on ? 'Following' : 'Follow'}</span>`; m.setAttribute('aria-pressed', on); m.setAttribute('aria-label', on ? 'Following your phone. Tap to explore by touch' : 'Follow your phone') }
+  async camera() { const on = await A.toggleCamera(); $('#btn-cam').setAttribute('aria-pressed', on); return on }
+  /** The name plate under the ring. It holds still while you sweep: short gaps do not hide it. */
   chip(o) {
-    const c = $('#chip'); if (!o || this.isOpen()) { c.hidden = true; return }
-    if (c.dataset.id !== o.id || c.hidden) { c.hidden = true; void c.offsetWidth; c.hidden = false }
-    c.dataset.id = o.id; c.style.setProperty('--depth', depthColor(o.t)); c.children[1].textContent = o.name
-    c.children[2].textContent = o.type === 'constellation' ? this.kindOf(o) : `${this.kindOf(o)}, ${far(o)}`; c.setAttribute('aria-label', `${o.name}. Open details`)
+    const c = $('#chip'); clearTimeout(this.ct); clearTimeout(this.cp)
+    if (this.isOpen() || S.guide || this.bannerFn) { c.hidden = true; return }
+    if (!o) { this.ct = setTimeout(() => { c.hidden = true }, 420); return }
+    const pic = c.children[0], ph = c.children[3]; c.dataset.id = o.id; c.style.setProperty('--depth', depthColor(o.t)); c.children[1].textContent = o.name
+    c.children[2].textContent = o.type === 'constellation' ? this.kindOf(o) : `${this.kindOf(o)}, ${far(o)}`; c.setAttribute('aria-label', `${o.name}. Open details`); c.hidden = false
+    const paint = p => { if (c.dataset.id !== o.id) return; pic.width = p.width; pic.height = p.height; pic.getContext('2d').drawImage(p, 0, 0); c.classList.add('pic') }, have = this.pics.get(o.id)
+    if (have) paint(have); else { c.classList.remove('pic'); this.cp = setTimeout(() => { const p = el('canvas'); this.jobs.unshift([o, p, paint]) }, 380) }
+    ph.innerHTML = I.next
   }
-  guide(t) { const g = $('#guide'); g.hidden = !t; if (t) { g.firstElementChild.textContent = t; if (S.guide) g.style.setProperty('--depth', depthColor(S.guide.t)) } }
+  chipBox() { const w = innerWidth, h = innerHeight; return [w / 2 - 140, h - 182, w / 2 + 140, h - 96] }
+  guide(name, line = '') { const g = $('#guide'); g.hidden = !name; if (name) { $('#chip').hidden = true; g.querySelector('b').textContent = name; g.querySelector('span').textContent = line; g.querySelector('button').textContent = this.bannerFn ? 'Done' : 'Stop'; g.style.setProperty('--depth', S.guide ? depthColor(S.guide.t) : '#fff0d0') } else if (S.near) this.chip(S.near) }
+  /** Slide the whole sky sideways by hand, for phones without a trustworthy compass. */
+  align() { this.closeSheet(); S.guide = null; S.aligning = true; this.bannerFn = () => { S.aligning = false; A.toast('Lined up.') }; this.guide('Line up the sky', 'Drag sideways until it matches') }
+  /** Three things worth knowing, each shown once, at the moment it is useful. */
+  hint(now) {
+    const h = $('#hint'), hide = () => { h.className = ''; this.hAt = now; this.hOn = null }
+    if (this.hOn) { if (this.isOpen() || S.guide || now - this.hOn.at > 7000 || this.hOn.done()) hide(); return }
+    if (this.isOpen() || S.guide || S.sweep || S.fly || S.quiet || this.bannerFn || $('#toast').classList.contains('on') || now - (this.hAt ??= now) < 2600) return
+    const seen = store.get('hints', []), f0 = S.fov, d0 = S.focus.to, all = [
+      ['tap', () => !$('#chip').hidden, 'Tap the name to see it up close', 'below', () => $('#chip').hidden],
+      ['depth', () => seen.includes('tap'), 'Slide to travel through distance', 'beside', () => S.focus.to !== d0],
+      ['zoom', () => seen.includes('depth') && touch(), 'Pinch to zoom in', 'below', () => Math.abs(S.fov - f0) > 4]]
+    const n = all.find(x => !seen.includes(x[0]) && x[1]()); if (!n) return
+    store.set('hints', [...seen, n[0]]); h.textContent = n[2]; h.className = `on ${n[3]}`; this.hOn = { at: now, done: n[4] }
+  }
   frame(now) {
     if (now - (this.at ?? 0) > 180) {
       this.at = now; const v = A.viewENU(), az = (Math.atan2(v[0], v[1]) * 180 / Math.PI + 360) % 360, al = Math.round(Math.asin(clamp(v[2], -1, 1)) * 180 / Math.PI)
-      $('#bearing').textContent = `${wind(az, ABBR)} ${al}°`; const d = new Date(S.t)
-      $('#clock').textContent = S.live ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleString([], { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' }); $('#clock').style.color = S.live ? '' : 'var(--depth)'
+      $('#heading b').textContent = cap(wind(az)); $('#heading span').textContent = al < -2 ? 'below horizon' : `${Math.max(0, al)}° up`; const d = new Date(S.t)
+      $('#clock').textContent = S.live ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleString([], { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' }); document.body.classList.toggle('away', !S.live); $('#now').hidden = S.live
+      if (S.ready) this.hint(now)
       if (this.kind === 'time') this.drawTime()
       if (this.kind === 'detail' && S.sel && now - (this.nowAt ?? 0) > 2000) { this.nowAt = now; this.liveNow() }
     }
-    if (this.jobs.length && !S.hero) { const [o, c] = this.jobs.shift(); if (c.isConnected) { A.thumb(o, c); if (c.width > 1) this.pics.set(o.id, c) } }
+    if (this.jobs.length && !S.hero && !S.fly) { const [o, c, cb] = this.jobs.shift(); if (cb || c.isConnected) { A.thumb(o, c); if (c.width > 1) { this.pics.set(o.id, c); if (this.pics.size > 140) this.pics.delete(this.pics.keys().next().value) } cb?.(c) } }
   }
   kindOf(o) {
     if (o.facts?.Kind && o.type !== 'neutron') return o.facts.Kind.split(',')[0]
@@ -69,7 +91,7 @@ export class UI {
     $('#rail-all').onclick = () => { S.sweep = false; A.focusDepth(S.focus.to, false); this.readout(false) }; this.rail()
   }
   rail() {
-    const f = S.focus, r = this.railEl; if (!r) return; const th = r.querySelector('.thumb'); th.style.bottom = `${f.to * 100}%`; r.classList.toggle('all', !f.want); $('#rail-all').classList.toggle('on', !f.want)
+    const f = S.focus, r = this.railEl; if (!r) return; const th = r.querySelector('.thumb'); th.style.bottom = `${f.to * 100}%`; r.classList.toggle('all', !f.want); $('#rail-all').hidden = !f.want
     th.querySelector('b').textContent = f.want ? shortDist(this.nice(lyAt(f.to))) : ''; document.documentElement.style.setProperty('--depth', f.want ? depthColor(f.to) : '#fff0d0')
     r.setAttribute('aria-valuenow', Math.round(f.to * 100)); r.setAttribute('aria-valuetext', f.want ? `${layerOf(f.to).name}, ${dist(this.nice(lyAt(f.to)))}` : 'All distances')
   }
@@ -81,21 +103,29 @@ export class UI {
 
   // ------------------------------------------------------------ sheet mechanics
   initSheet() {
-    const s = this.sheet, g = s.querySelector('.grab'); let y0 = 0, dy = 0, on = false, t0 = 0
-    const down = e => { on = true; y0 = e.clientY; dy = 0; t0 = performance.now(); s.style.transition = 'none'; g.setPointerCapture(e.pointerId) }
-    const move = e => { if (!on) return; dy = e.clientY - y0; s.style.transform = innerWidth > innerHeight && innerHeight <= 520 ? '' : `translateY(${dy > 0 ? dy : dy * .12}px)` }
-    const up = () => { if (!on) return; on = false; s.style.transition = ''; s.style.transform = ''; const v = dy / (performance.now() - t0); if (dy > 90 || v > .6) this.closeSheet(); else if (this.kind === 'detail' && (dy < -30 || Math.abs(dy) < 5)) s.classList.toggle('tall', dy < 0 || !s.classList.contains('tall')); else if (Math.abs(dy) < 5) this.closeSheet() }
-    g.onpointerdown = down; g.onpointermove = move; g.onpointerup = g.onpointercancel = up; g.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') this.closeSheet() }
+    const s = this.sheet, g = s.querySelector('.grab'), side = () => innerWidth > innerHeight; let y0 = 0, dy = 0, on = false, t0 = 0
+    const start = y => { on = true; y0 = y; dy = 0; t0 = performance.now(); s.style.transition = 'none' }
+    const move = y => { if (!on) return; dy = y - y0; s.style.transform = side() ? '' : `translateY(${dy > 0 ? dy : dy * .12}px)` }
+    const end = tap => { if (!on) return; on = false; s.style.transition = ''; s.style.transform = ''; const v = dy / Math.max(1, performance.now() - t0), det = this.kind === 'detail'
+      if (dy > 110 || (v > .55 && dy > 24)) { if (det && s.classList.contains('tall') && dy < 260 && v < 1.2) s.classList.remove('tall'); else this.closeSheet() } else if (det && dy < -30) s.classList.add('tall'); else if (tap && Math.abs(dy) < 5) { if (det) s.classList.toggle('tall'); else this.closeSheet() } }
+    g.onpointerdown = e => { g.setPointerCapture(e.pointerId); start(e.clientY) }; g.onpointermove = e => move(e.clientY); g.onpointerup = () => end(true); g.onpointercancel = () => end(false); g.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') this.closeSheet() }
+    // the content drags the sheet too: down from its top edge to dismiss, up to open a short sheet fully
+    const b = this.body; let a = null
+    b.addEventListener('touchstart', e => { a = e.touches.length === 1 && !e.target.closest('#ribbon,input,.cats') ? [e.touches[0].clientX, e.touches[0].clientY, b.scrollTop] : null }, { passive: true })
+    b.addEventListener('touchmove', e => { if (!a || side()) return; const y = e.touches[0].clientY, ddx = Math.abs(e.touches[0].clientX - a[0]), ddy = y - a[1]
+      if (!on) { if (Math.abs(ddy) < 7 || ddx > Math.abs(ddy)) return; if ((ddy > 0 && b.scrollTop <= 0 && a[2] <= 0) || (ddy < 0 && this.kind === 'detail' && !s.classList.contains('tall'))) start(y); else { a = null; return } }
+      if (e.cancelable) e.preventDefault(); move(y) }, { passive: false })
+    b.addEventListener('touchend', () => end(false)); b.addEventListener('touchcancel', () => end(false))
   }
   isOpen() { return !!this.kind }
   sheetHeight() { return this.kind ? this.sheet.offsetHeight : 0 }
   show(kind, node, cls = '') {
-    this.kind = kind; this.body.replaceChildren(node); this.body.scrollTop = 0; this.sheet.className = `open ${cls}`; this.sheet.inert = false; this.sheet.setAttribute('aria-hidden', 'false'); $('#chip').hidden = true
+    this.kind = kind; this.body.replaceChildren(node); this.body.scrollTop = 0; this.sheet.className = `open ${cls}`; this.sheet.inert = false; this.sheet.setAttribute('aria-hidden', 'false'); $('#chip').hidden = true; this.bannerFn = null; $('#guide').hidden = true; if (S.guide) S.guide = null; document.body.classList.add('sheeted')
     if (!this.pushed) { history.pushState({ sheet: 1 }, ''); this.pushed = true }
     if (!(kind === 'detail')) { document.body.classList.remove('quiet'); S.quiet = false }
   }
   closeSheet(fromPop) {
-    if (!this.kind) return; const was = this.kind; this.kind = ''; this.sheet.classList.remove('open', 'tall'); this.sheet.inert = true; this.sheet.setAttribute('aria-hidden', 'true'); S.aligning = false; S.near = null; document.activeElement?.blur?.()
+    if (!this.kind) return; const was = this.kind; this.kind = ''; this.sheet.classList.remove('open', 'tall'); document.body.classList.remove('sheeted'); this.sheet.inert = true; this.sheet.setAttribute('aria-hidden', 'true'); S.aligning = false; S.near = null; document.activeElement?.blur?.()
     if (was === 'detail') A.close(); if (this.pushed && !fromPop) { this.pushed = false; history.back() }
   }
   panel(p) { if (this.kind === p) return this.closeSheet(); this[p]() }
@@ -105,7 +135,7 @@ export class UI {
     const r = el('button', 'row'), a = o.type === 'constellation' ? null : A.altAz(o.dir), pic = this.pics.get(o.id); let c
     if (o.type === 'constellation') { c = el('span', 'ph', I.stars) } else { c = el('canvas'); c.width = c.height = 1; if (pic) { c.width = c.height = pic.width; c.getContext('2d').drawImage(pic, 0, 0) } }
     const t = el('span', '', `<b>${esc(o.name)}</b><small>${esc(extra ?? (o.type === 'constellation' ? o.alt[0] : `${this.kindOf(o)}, ${far(o)}`))}</small>`), h = A.altAz(o.dir)
-    r.append(c, t, el('em', h.alt > 0 ? 'up' : '', h.alt > 0 ? `${Math.round(h.alt)}° ${wind(h.az, ABBR)}` : 'Below horizon')); r.onclick = () => { A.open(o) }
+    r.append(c, t, el('em', h.alt > 0 ? 'up' : '', extra ? '' : h.alt > 0 ? `${Math.round(h.alt)}° ${wind(h.az, ABBR)}` : 'Not up now')); r.onclick = () => { A.open(o) }
     if (!pic && o.type !== 'constellation') { this.io ??= new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { this.io.unobserve(e.target); this.jobs.push([e.target.o, e.target]) } }), { root: this.body, rootMargin: '120px' }); c.o = o; requestAnimationFrame(() => this.io.observe(c)) }
     return r
   }
@@ -134,10 +164,7 @@ export class UI {
   // ------------------------------------------------------------ details
   detail(o) {
     const n = el('div'), J = S.journey, info = o.star !== undefined ? A.starInfo(o) : null, con = this.C.cons[o.con]; this.sheet.style.setProperty('--depth', depthColor(o.t || .4))
-    if (J) {
-      const { j, i } = J, s = el('div', 'jstep', `<p><small>${j.name}, ${i + 1} of ${j.stops.length}</small>${j.stops[i][1]}</p>`), pv = el('button', '', I.prev), nx = el('button', 'nx', I.next)
-      pv.setAttribute('aria-label', 'Previous stop'); nx.setAttribute('aria-label', 'Next stop'); pv.disabled = !i; nx.disabled = i === j.stops.length - 1; pv.onclick = () => this.step(j, i - 1); nx.onclick = () => this.step(j, i + 1); s.append(pv, nx); n.append(s)
-    }
+    if (J) n.append(el('div', 'jhead', `<span>${esc(J.j.name)}, ${J.i + 1} of ${J.j.stops.length}</span><div>${J.j.stops.map((_, k) => `<i class="${k <= J.i ? 'on' : ''}"></i>`).join('')}</div>`))
     const k = this.kindOf(o), alt = (o.alt ?? []).filter(a => a && a !== o.name).join(', ')
     n.append(el('p', 'kind', esc(k + (con && o.type !== 'constellation' && !o.eph && !o.o ? ` in ${con.name}` : ''))), el('h2', '', esc(o.name)))
     if (alt && o.type !== 'constellation') n.append(el('p', 'lead', esc(alt)))
@@ -146,8 +173,12 @@ export class UI {
       n.append(el('p', 'far', unk ? 'Distance not well measured' : (o.lyEst ? 'About ' : '') + esc(dist(o.ly)) + (near ? `<span class="then">, ${km(o.ly)}</span>` : '')))
       if (!unk) { n.append(el('p', 'then', lightLeft(o.ly, new Date(S.t).getFullYear()))); const L = el('div', 'ladder', `<i style="left:${clamp(o.t, .02, .98) * 100}%"></i><span style="left:0">Moon</span><span style="left:31%;transform:translateX(-50%)">Stars</span><span style="left:67%;transform:translateX(-50%)">Galaxies</span><span style="right:0">First light</span>`); L.setAttribute('aria-hidden', 'true'); n.append(L) }
     }
+    if (J) {
+      const { j, i } = J, nx = j.stops[i + 1], w = el('div', 'acts jnav'), pv = el('button', 'second', I.prev), go = el('button', 'primary', nx ? `<span>Next: ${esc(this.C.byId.get(nx[0]).name)}</span>${I.next}` : 'Finish the journey')
+      n.append(el('p', 'jline', esc(j.stops[i][1]))); pv.setAttribute('aria-label', 'Previous stop'); pv.disabled = !i; pv.onclick = () => this.step(j, i - 1); go.onclick = () => nx ? this.step(j, i + 1) : this.closeSheet(); w.append(pv, go); n.append(w)
+    }
     n.append(el('p', 'story', esc(o.text ?? this.autoText(o, info))))
-    const acts = el('div', 'acts'), a1 = el('button', 'primary', `${I.target}${S.mode === 'motion' || matchMedia('(pointer: coarse)').matches ? 'Find in sky' : 'Show in sky'}`), a2 = el('button', 'second', `${I.share}Share`)
+    const acts = el('div', 'acts'), a1 = el('button', J ? 'second' : 'primary', `${I.target}${S.mode === 'motion' || matchMedia('(pointer: coarse)').matches ? 'Find in sky' : 'Show in sky'}`), a2 = el('button', 'second', `${I.share}Share`)
     a1.onclick = async () => { const coarse = matchMedia('(pointer: coarse)').matches; this.closeSheet(); if (coarse && S.mode !== 'motion') await A.followPhone(true); A.guideTo(o) }; a2.onclick = () => this.share(o); acts.append(a1, a2); n.append(acts)
     this.nowBox = el('div', 'now'); n.append(this.nowBox)
     const F = Object.entries(this.facts(o, info)); if (F.length) n.append(el('dl', '', F.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join('')))
@@ -182,60 +213,71 @@ export class UI {
     const m = o.mag; if (m === undefined) return o.type === 'neutron' || o.type === 'remnant' ? 'Seen mainly by radio and X-ray telescopes.' : 'Too faint or spread out for the eye alone.'
     const x = o.arcmin > 8 ? m + 1.3 : m; return x < 3.5 ? 'Easy to see with your eyes alone, even from a city.' : x < 6 ? 'Visible to the naked eye under a dark sky.' : x < 9.5 ? 'Within reach of binoculars.' : x < 13.5 ? 'Needs a backyard telescope.' : x < 20 ? 'Needs a large telescope.' : 'Only the largest observatories can see it.'
   }
-  alignTo(o) { this.closeSheet(); const b = $('#guide'); A.toast(`Point the ring at the real ${o.name} in the sky, then tap Set.`); b.hidden = false; b.firstElementChild.textContent = `Aim at the real ${o.name}`; const x = b.querySelector('button'), old = x.onclick; x.textContent = 'Set'; x.onclick = () => { const v = A.viewENU(), az = Math.atan2(v[0], v[1]) * 180 / Math.PI; A.motion.user += angDiff(A.altAz(o.dir).az, az); x.textContent = 'Stop'; x.onclick = old; b.hidden = true; A.toast('Lined up.') } }
+  alignTo(o) { this.closeSheet(); this.bannerFn = () => { const v = A.viewENU(), az = Math.atan2(v[0], v[1]) * 180 / Math.PI; A.motion.user += angDiff(A.altAz(o.dir).az, az); A.toast('Lined up.') }; this.guide(o.name, 'Aim the ring at the real one') }
 
   // ------------------------------------------------------------ tonight
   tonight() {
     const C = this.C, now = A.jd(), { lat, lon } = S.loc, sun = E.riseSet(this.dirAt(C.byId.get('sun')), now, lat, lon, -.833), moon = C.byId.get('moon'), ss = A.ephem(), sunAlt = A.altAz(ss.sun.dir).alt
     const dark = sunAlt < -9, at = dark ? now : sun.set ? sun.set + 1.4 / 24 : now, f = E.observerFrame(at, lat, lon), altAt = d => E.altitude(d, f.up), azAt = d => (Math.atan2(d[0] * f.east[0] + d[1] * f.east[1] + d[2] * f.east[2], d[0] * f.north[0] + d[1] * f.north[1] + d[2] * f.north[2]) * 180 / Math.PI + 360) % 360
     const n = el('div', '', `<h2>${dark ? 'Up right now' : 'Coming up tonight'}</h2><p class="lead">${dark ? (sun.rise ? `Sunrise at ${clock(sun.rise)}.` : 'The Sun stays down today.') : sun.set ? `Sunset at ${clock(sun.set)}. Properly dark by about ${clock(sun.set + 1.4 / 24)}.` : 'The Sun does not set today, so look for the Moon and planets.'}</p>`)
-    const mr = E.riseSet(this.dirAt(moon), now, lat, lon, .125), m = el('button', 'moonrow'), mc = el('canvas'); m.style.cssText += ';text-align:left;width:100%'; m.append(mc, el('div', '', `<b style="font-weight:500;font-size:20px">${this.phaseName(ss.moon)}</b><p class="then">${Math.round(ss.moon.phase * 100)}% lit. ${A.altAz(moon.dir).alt > 0 ? (mr.set ? `Sets at ${clock(mr.set)}.` : '') : mr.rise ? `Rises at ${clock(mr.rise)}.` : ''} ${ss.moon.phase > .7 ? 'Its glare will hide faint things.' : ss.moon.phase < .2 ? 'A dark night, good for galaxies.' : ''}</p>`)); m.onclick = () => A.open(moon); n.append(m); requestAnimationFrame(() => this.moonPic(mc, ss.moon))
+    const mr = E.riseSet(this.dirAt(moon), now, lat, lon, .125), m = el('button', 'moonrow'), mc = el('canvas'); m.style.cssText += ';text-align:left;width:100%'; m.append(mc, el('div', '', `<b style="font-weight:500;font-size:20px">${this.phaseName(ss.moon)}</b><p class="then">${Math.round(ss.moon.phase * 100)}% lit. ${A.altAz(moon.dir).alt > 0 ? (mr.set ? `Sets at ${clock(mr.set)}.` : '') : mr.rise ? `Rises at ${clock(mr.rise)}.` : ''} ${ss.moon.phase > .7 ? 'Its glare will hide faint things.' : ss.moon.phase < .2 ? 'A dark night, good for galaxies.' : ''}</p>`)); m.onclick = () => A.open(moon); n.append(m); requestAnimationFrame(() => A.thumb(moon, mc))
     // events
     const ev = [], names = ['moon', 'mercury', 'venus', 'mars', 'jupiter', 'saturn']; for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) { const s = sep(ss[names[i]].dir, ss[names[j]].dir); if (s < 6 && altAt(ss[names[i]].dir) > 0) ev.push([`${C.byId.get(names[i]).name} and ${C.byId.get(names[j]).name} are close together`, `Only ${s.toFixed(1)}° apart in the ${wind(azAt(ss[names[i]].dir))}.`, C.byId.get(names[j])]) }
     const d = new Date(S.t), doy = (mo, da) => mo * 31 + da, td = doy(d.getMonth() + 1, d.getDate())
     for (const s of C.showers) { const a = doy(...s.from), b = doy(...s.to), wrap = a > b; if (wrap ? td >= a || td <= b : td >= a && td <= b) { const pk = new Date(d.getFullYear() + (wrap && td >= a && s.peak[0] < 6 ? 1 : 0), s.peak[0] - 1, s.peak[1]), dd = Math.round((pk - d) / 864e5); ev.push([`${s.name} meteor shower`, `${dd > 1 ? `Peaks in ${dd} days` : dd >= -1 ? 'Peaking now' : 'Past its peak'}, up to ${s.rate} an hour. From ${s.src}.`, { shower: s }]) } }
-    if (ev.length) { n.append(el('h3', '', 'Worth catching')); for (const [a, b, o] of ev) { const r = el('button', 'row', `<span class="ph">${I.tonight}</span><span><b>${a}</b><small>${b}</small></span>`); r.onclick = () => { if (o.shower) { this.closeSheet(); A.flyTo({ dir: o.shower.dir, name: o.shower.name, t: .1, prio: 9 }, 60); A.toast(`${o.shower.name} seem to stream from here.`); setTimeout(() => { S.follow = null }, 2500) } else A.open(o) }; n.append(r) } }
+    if (ev.length) { n.append(el('h3', '', 'Worth catching')); for (const [a, b, o] of ev) { const r = el('button', 'row', `<span class="ph">${I.tonight}</span><span><b>${a}</b><small>${b}</small></span>`); r.onclick = () => { if (o.shower) { const w = { dir: o.shower.dir, name: o.shower.name, t: .1, prio: 9 }; this.closeSheet(); if (S.mode === 'motion') return A.guideTo(w); A.flyTo(w, 60); A.toast(`${o.shower.name} seem to stream from here.`); setTimeout(() => { S.follow = null }, 2500) } else A.open(o) }; n.append(r) } }
     const pl = ['mercury', 'venus', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune'].map(k => C.byId.get(k)).filter(o => altAt(o.dir) > 3)
     n.append(el('h3', '', 'Planets')); if (pl.length) pl.forEach(o => n.append(this.row(o, `${Math.round(altAt(o.dir))}° up in the ${wind(azAt(o.dir))}${dark ? '' : ' after dark'}`))); else n.append(el('p', 'lead', 'None are up at that hour. Drag time forward to find when they rise.'))
     const best = C.list.filter(o => o.prio >= 6 && o.mag < 9.6 && !o.eph && !o.o && altAt(o.dir) > 22).sort((a, b) => b.prio + altAt(b.dir) / 30 - a.prio - altAt(a.dir) / 30), pick = [], cnt = {}; for (const o of best) { const c = TYPES[o.type][1]; if ((cnt[c] = (cnt[c] ?? 0) + 1) <= 3) pick.push(o); if (pick.length > 11) break }
     n.append(el('h3', '', 'Best of the deep sky')); pick.forEach(o => n.append(this.row(o))); this.show('tonight', n)
   }
-  moonPic(c, m) { // the real Moon tonight: right phase, right face, tilted the way it hangs in your sky
-    const up0 = E.observerFrame(A.jd(), S.loc.lat, S.loc.lon).up, z = mul(m.dir, -1), x = norm(cross(up0, z)), y = cross(z, x), view = v => [dot(v, x), dot(v, y), dot(v, z)]
-    A.thumb(this.C.byId.get('moon'), c, { light: view(norm(mul(m.helio, -1))), rot: A.axesOf('moon', m).map(view) })
-  }
-
   // ------------------------------------------------------------ time
   time() {
-    const n = el('div', '', `<div class="tnow"><strong></strong><span></span></div><div id="ribbon" role="slider" tabindex="0" aria-label="Drag to change the time" aria-valuenow="0"><canvas></canvas></div>`), seg = el('div', 'seg'), sp = [['Live', 1, true], ['Pause', 0], ['Minutes', 60], ['Hours', 3600], ['Days', 86400]]
-    sp.forEach(([l, r, live]) => { const b = el('button', '', l); b.onclick = () => { if (live) A.setTime(Date.now(), true); else { S.live = false; S.rate = r } this.drawTime() }; b.dataset.r = live ? 'live' : r; seg.append(b) })
-    const w = el('div', 'when', '<input type="datetime-local" aria-label="Jump to a date and time">'), i = w.firstElementChild; i.onchange = () => { const t = new Date(i.value); if (!isNaN(t)) { S.rate = 0; A.setTime(+t); S.rate = 0; this.drawTime() } }; const loc = new Date(S.t - new Date(S.t).getTimezoneOffset() * 6e4); i.value = loc.toISOString().slice(0, 16)
-    n.append(seg, w, el('p', 'lead', 'Speeds run per second: “Hours” turns the sky an hour every second.')); n.lastChild.style.marginTop = '12px'; this.show('time', n, 'time')
-    const r = n.querySelector('#ribbon'); let x = null, was = 1; r.onpointerdown = e => { x = e.clientX; r.setPointerCapture(e.pointerId); S.live = false; S.rate = 0 }; r.onpointermove = e => { if (x === null) return; A.setTime(S.t - (e.clientX - x) * 9e4); x = e.clientX; this.drawTime() }; r.onpointerup = r.onpointercancel = () => { x = null; S.near = null }
+    const n = el('div', '', `<div class="tnow"><strong></strong><span></span></div><div id="ribbon" role="slider" tabindex="0" aria-label="Drag to change the time" aria-valuenow="0"><canvas></canvas></div>`), jumps = el('div', 'jumps')
+    const sun = E.riseSet(this.dirAt(this.C.byId.get('sun')), A.jd(), S.loc.lat, S.loc.lon, -.833), mid = new Date(S.t); mid.setHours(24, 0, 0, 0)
+    const J = [['Now', null], sun.set && ['Sunset', E.msOf(sun.set)], sun.set && ['Nightfall', E.msOf(sun.set) + 85 * 6e4], ['Midnight', +mid], sun.rise && ['Sunrise', E.msOf(sun.rise)]].filter(Boolean)
+    J.sort((a, b) => (a[1] ?? 0) - (b[1] ?? 0)).forEach(([l, t]) => { const b = el('button', '', l); b.onclick = () => A.glideTo(t ?? Date.now(), t === null); jumps.append(b) })
+    const seg = el('div', 'seg'); [['Paused', 0], ['1 min/s', 60], ['1 hr/s', 3600], ['1 day/s', 86400]].forEach(([l, r]) => { const b = el('button', '', l); b.onclick = () => { S.glide = null; S.live = false; S.rate = r; this.drawTime() }; b.dataset.r = r; seg.append(b) })
+    const w = el('div', 'when', '<input type="datetime-local" aria-label="Jump to a date and time">'), i = w.firstElementChild; i.onchange = () => { const t = new Date(i.value); if (!isNaN(t)) A.glideTo(+t) }; i.value = new Date(S.t - new Date(S.t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16)
+    n.append(jumps, el('h3', '', 'Let time run'), seg, el('h3', '', 'Pick a date'), w); this.show('time', n, 'time')
+    const r = n.querySelector('#ribbon'); let x = null; r.onpointerdown = e => { x = e.clientX; r.setPointerCapture(e.pointerId); S.glide = null; S.live = false; S.rate = 0 }; r.onpointermove = e => { if (x === null) return; A.setTime(S.t - (e.clientX - x) * 9e4); x = e.clientX; this.drawTime() }; r.onpointerup = r.onpointercancel = () => { x = null; S.near = null }
     r.onkeydown = e => { const d = { ArrowLeft: -10, ArrowRight: 10, PageUp: 60, PageDown: -60 }[e.key]; if (d) { S.rate = 0; A.setTime(S.t + d * 6e4); S.rate = 0; this.drawTime() } }; this.drawTime()
   }
   drawTime() {
-    const s = this.body.querySelector('.tnow'); if (!s) return; const d = new Date(S.t); s.children[0].textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); s.children[1].textContent = d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })
-    this.body.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', S.live ? b.dataset.r === 'live' : +b.dataset.r === S.rate))
+    const s = this.body.querySelector('.tnow'); if (!s) return; const d = new Date(S.t); s.children[0].textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); s.children[1].textContent = d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+    this.body.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', !S.live && !S.glide && +b.dataset.r === S.rate))
     const c = this.body.querySelector('#ribbon canvas'), w = c.clientWidth, h = c.clientHeight, k = 2; if (c.width !== w * k) { c.width = w * k; c.height = h * k } const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, 0, 0); const px = 9e4, T = x => S.t + (x - w / 2) * px
     // the strip is painted with real daylight, twilight and night
     const gr = g.createLinearGradient(0, 0, w, 0), N = 36; for (let i = 0; i <= N; i++) { const j = E.jdOf(T(i / N * w)), f = E.observerFrame(j, S.loc.lat, S.loc.lon), a = E.altitude(norm(mul(E.helio('earth', j), -1)), f.up), day = smooth(-2, 10, a), dusk = Math.exp(-(((a + 3) / 6) ** 2)); gr.addColorStop(i / N, `rgb(${Math.round(16 + 62 * day + 170 * dusk)},${Math.round(22 + 108 * day + 74 * dusk)},${Math.round(44 + 142 * day + 26 * dusk)})`) }
-    g.fillStyle = gr; g.fillRect(0, 0, w, h); g.fillStyle = 'rgba(244,239,228,.9)'; g.textAlign = 'center'; g.font = '400 13px Jost'; const hr = 36e5, t0 = Math.floor(T(0) / hr) * hr
+    g.fillStyle = gr; g.fillRect(0, 0, w, h); g.fillStyle = 'rgba(244,239,228,.9)'; g.textAlign = 'center'; g.font = '500 13px Figtree'; const hr = 36e5, t0 = Math.floor(T(0) / hr) * hr
     for (let t = t0; t < T(w); t += hr) { const D = new Date(t), H = D.getHours(), x = w / 2 + (t - S.t) / px; g.globalAlpha = H % 3 ? .4 : .9; g.fillRect(x, h - (H % 3 ? 9 : 16), 1.2, 20); if (H % 3 === 0) g.fillText(H ? D.toLocaleTimeString([], { hour: 'numeric' }) : D.toLocaleDateString([], { weekday: 'short', day: 'numeric' }), x, 26) } g.globalAlpha = 1; g.fillStyle = '#fff'; g.fillRect(w / 2 - 1, 0, 2, h)
   }
 
   // ------------------------------------------------------------ view and settings
   view() {
-    const n = el('div', '', '<h2>View</h2>'), tog = (l, s, get, set) => { const b = el('button', 'tog', `<span>${l}${s ? `<small>${s}</small>` : ''}</span>`); b.setAttribute('role', 'switch'); const u = () => b.setAttribute('aria-checked', !!get()); b.onclick = async () => { await set(!get()); u() }; u(); return b }
-    const T = (k, l, s) => tog(l, s, () => S.show[k], v => { S.show[k] = v; A.saveShow() })
-    n.append(T('lines', 'Constellations'), T('names', 'Names'), T('milky', 'Milky Way'), T('deep', 'Deep sky', 'Nebulae, galaxies, black holes and more'), T('minor', 'Asteroids and comets'), T('horizon', 'Horizon and atmosphere'), T('grid', 'Height and direction grid'), T('ecliptic', 'Path of the Sun and celestial equator'), T('twinkle', 'Twinkling'),
-      tog('Night vision', 'Red light, so your eyes stay used to the dark', () => S.red, v => { S.red = v; document.body.classList.toggle('red', v) }), tog('Sound', 'A soft drone that deepens with distance', () => S.sound, v => { S.sound = v; v ? A.drone.start() : A.drone.stop() }))
-    n.append(el('h3', '', 'Your place')); const L = S.loc, w = el('div', 'when', `<input inputmode="text" aria-label="Latitude" value="${L.lat.toFixed(3)}"><input inputmode="text" aria-label="Longitude" value="${L.lon.toFixed(3)}">`), [a, b] = w.children; a.onchange = b.onchange = () => { const x = parseFloat(a.value), y = parseFloat(b.value); if (Math.abs(x) <= 90 && Math.abs(y) <= 180) { A.setLocation(x, y); A.toast('Place updated.') } else A.toast('Latitude runs from −90 to 90, longitude from −180 to 180.') }
-    const lb = el('button', 'second', `${I.compass}Use my location`); lb.style.cssText = 'width:100%;margin-top:10px'; lb.onclick = async () => { const ok = await A.locate(); if (ok) { a.value = S.loc.lat.toFixed(3); b.value = S.loc.lon.toFixed(3) } A.toast(ok ? 'Location updated.' : 'Location is blocked. Type your latitude and longitude, or allow access in your browser settings.') }
-    n.append(el('p', 'lead', L.rough ? 'This is a rough guess from your time zone.' : 'Latitude and longitude. Stored only on this device.'), w, lb); w.previousSibling.style.marginBottom = '10px'
-    if (matchMedia('(pointer: coarse)').matches) { n.append(el('h3', '', 'Align')); n.append(el('p', 'lead', 'If the sky looks turned to one side, a magnet or metal nearby is bending your compass. Slide it back into place.')); const r = el('button', 'second', 'Slide the sky sideways'); r.style.cssText = 'width:100%;margin-top:10px'; r.onclick = () => { this.closeSheet(); S.aligning = true; A.toast('Drag left or right until the sky matches. Open any panel when done.') }; const z = el('button', 'text', 'Reset alignment'); z.style.marginLeft = '-12px'; z.onclick = () => { A.motion.user = 0; A.toast('Alignment reset.') }; n.append(r, z) }
-    n.append(el('h3', '', 'About'), el('p', 'credits', `Astra computes the Sun, Moon, planets, ${this.C.minor.length} asteroids and comets and ${this.C.stars.n.toLocaleString('en')} stars on your device, to well within what the eye can tell. Planets and deep-sky objects are drawn larger than life until you zoom in, and every picture is painted by code, guided by what telescopes have seen. Nothing is tracked or sent anywhere.`), el('p', 'credits', 'Catalogues: <a href="https://github.com/astronexus/HYG-Database" target="_blank" rel="noopener">HYG 4.1</a> and <a href="https://github.com/mattiaverga/OpenNGC" target="_blank" rel="noopener">OpenNGC</a> (CC BY-SA 4.0), constellation figures from <a href="https://github.com/ofrohn/d3-celestial" target="_blank" rel="noopener">d3-celestial</a> (BSD), orbital elements from the Minor Planet Center via Stellarium, planetary theory VSOP87, magnetic model WMM2025. Typeface: Jost (OFL).')); n.lastChild.style.marginTop = '10px'
+    const n = el('div', '', '<h2>View</h2>'), show = k => [() => S.show[k], v => { S.show[k] = v; A.saveShow() }]
+    const quick = el('div', 'quick'), q = (icon, l, get, set) => { const b = el('button', '', `<i>${icon}</i><span>${l}</span>`), u = () => get && b.setAttribute('aria-pressed', !!get()); b.onclick = async () => { await set(!get?.()); u() }; u(); quick.append(b) }
+    q(I.night, 'Night vision', () => S.red, v => { S.red = v; document.body.classList.toggle('red', v) }); if (!$('#btn-cam').hidden) q(I.cam, 'Camera', () => S.ar, async () => { if (await this.camera()) this.closeSheet() })
+    q(I.sound, 'Sound', () => S.sound, v => { S.sound = v; v ? A.drone.start() : A.drone.stop() }); q(I.shot, 'Picture', null, () => { this.closeSheet(); setTimeout(() => this.shoot(), 450) })
+    const tiles = el('div', 'tiles'), tile = (l, k) => { const [get, set] = show(k), b = el('button', '', l), u = () => b.setAttribute('aria-checked', !!get()); b.setAttribute('role', 'switch'); b.onclick = () => { set(!get()); u() }; u(); tiles.append(b) }
+    tile('Constellations', 'lines'); tile('Names', 'names'); tile('Milky Way', 'milky'); tile('Deep sky', 'deep'); tile('Asteroids and comets', 'minor'); tile('Horizon', 'horizon'); tile('Twinkling', 'twinkle'); tile('Direction grid', 'grid'); tile('Path of the Sun', 'ecliptic')
+    const L = S.loc, link = (icon, a, b, f) => { const r = el('button', 'link', `${icon}<span><b>${esc(a)}</b><small>${esc(b)}</small></span>${I.next}`); r.onclick = f; return r }
+    n.append(quick, el('h3', '', 'Show in the sky'), tiles, el('h3', '', 'Your sky'), link(I.place, this.placeText(), L.rough ? 'Guessed from your time zone. Tap to set it.' : L.manual ? 'Chosen by you' : 'From your phone', () => this.place()))
+    if (touch()) n.append(link(I.compass, 'Line up the sky', 'If it looks turned to one side', () => { if (S.mode !== 'motion') A.followPhone(); this.align() }))
+    const ab = el('details', 'about', '<summary>About Astra</summary>'); ab.append(el('p', 'credits', `Astra computes the Sun, Moon, planets, ${this.C.minor.length} asteroids and comets and ${this.C.stars.n.toLocaleString('en')} stars on your device, to well within what the eye can tell. Planets and deep-sky objects are drawn larger than life until you zoom in, and every picture is painted by code, guided by what telescopes have seen. Nothing is tracked or sent anywhere.`), el('p', 'credits', 'Catalogues: <a href="https://github.com/astronexus/HYG-Database" target="_blank" rel="noopener">HYG 4.1</a> and <a href="https://github.com/mattiaverga/OpenNGC" target="_blank" rel="noopener">OpenNGC</a> (CC BY-SA 4.0), constellation figures from <a href="https://github.com/ofrohn/d3-celestial" target="_blank" rel="noopener">d3-celestial</a> (BSD), orbital elements from the Minor Planet Center via Stellarium, planetary theory VSOP87, magnetic model WMM2025, city names from <a href="https://www.geonames.org" target="_blank" rel="noopener">GeoNames</a> (CC BY 4.0). Typefaces: Figtree and Jost (OFL).')); ab.lastChild.style.marginTop = '10px'; n.append(ab)
     this.show('view', n)
+  }
+  async cities() { return this.cityList ??= await fetch('data/cities.json').then(r => r.json()).catch(() => null) ?? undefined }
+  async namePlace() { const { lat, lon } = S.loc, c = await this.cities(); if (!c || S.loc.name) return; let b = 160, n = ''; const k = Math.cos(lat * Math.PI / 180); for (const r of c) { const d = Math.hypot(r[2] - lat, (((r[3] - lon + 540) % 360) - 180) * k) * 111; if (d < b) { b = d; n = r[0] } } if (S.loc.lat === lat && S.loc.lon === lon) { S.loc.name = n; store.set('loc', S.loc) } }
+  placeText() { const L = S.loc, d = (v, a, b) => `${Math.abs(v).toFixed(1)}° ${v < 0 ? b : a}`; return L.rough ? 'Place not set' : L.name ? (L.manual ? L.name : `Near ${L.name}`) : `${d(L.lat, 'N', 'S')}, ${d(L.lon, 'E', 'W')}` }
+  async place() {
+    const n = el('div', '', '<h2>Your place</h2><p class="lead">The sky depends on where you stand.</p>'), gps = el('button', 'primary wide', `${I.place}Use my location`), f = el('label', 'find', `${I.search}<input type="search" placeholder="Or search for a city" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search for a city">`), list = el('div', 'places'), inp = f.querySelector('input')
+    const done = t => { this.closeSheet(); A.toast(`This is the sky over ${t}.`) }
+    gps.onclick = async () => { gps.disabled = true; const ok = await A.locate(); gps.disabled = false; if (ok) { await this.namePlace(); done(S.loc.name || 'you') } else A.toast('Location is blocked. Search for your city instead, or allow access in your browser settings.') }
+    n.append(gps, f, list); this.show('place', n); const c = await this.cities(); if (!c) { list.append(el('p', 'empty', 'The city list did not load. Check your connection.')); return }
+    const row = r => { const b = el('button', 'city', `<b>${esc(r[0])}</b><small>${esc(r[1])}</small>`); b.onclick = () => { A.setLocation(r[2], r[3], false, { name: r[0], manual: true }); done(r[0]) }; return b }
+    const fill = () => { const q = plain(inp.value.trim()), hit = q ? c.filter(r => plain(r[0]).startsWith(q)).concat(c.filter(r => plain(r[0]).includes(` ${q}`) || (q.length > 3 && plain(r[1]) === q))).slice(0, 24) : []; list.replaceChildren(...hit.map(row)); if (!q) { const k = Math.cos(S.loc.lat * Math.PI / 180), near = r => Math.hypot(r[2] - S.loc.lat, (((r[3] - S.loc.lon + 540) % 360) - 180) * k); if (!S.loc.rough) list.append(el('h3', '', 'Nearby'), ...[...c].sort((a, b) => near(a) - near(b)).slice(0, 5).map(row)) } if (q && !hit.length) list.append(el('p', 'empty', 'No city by that name. Try the nearest larger one, or type coordinates such as 40.7, -74.0.')) }
+    inp.oninput = () => { const m = inp.value.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/); if (m && Math.abs(m[1]) <= 90 && Math.abs(m[2]) <= 180) { const b = el('button', 'city', `<b>${esc(m[1])}, ${esc(m[2])}</b><small>Latitude, longitude</small>`); b.onclick = () => { A.setLocation(+m[1], +m[2], false, { manual: true }); done('that spot') }; list.replaceChildren(b) } else fill() }; fill()
   }
 
   // ------------------------------------------------------------ pictures

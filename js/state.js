@@ -12,4 +12,5 @@ export const S = {
   focus: { t: .5, to: .5, on: 0, want: 0, w: .09, v: 0 }, warp: 0,
   sel: null, hero: null, guide: null, follow: null, fly: null, near: null, journey: null, touched: performance.now(), hud: false
 }
+if (S.loc && S.loc.rough) S.loc = null
 if (!S.loc) { const tz = -new Date().getTimezoneOffset(), z = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; S.loc = { lat: /Australia|Auckland|Argentina|Sao_Paulo|Johannesburg|Santiago/.test(z) ? -34 : 42, lon: clamp(tz / 4, -179, 179), rough: true } }

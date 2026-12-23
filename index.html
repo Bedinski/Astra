@@ -16,6 +16,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="preload" href="fonts/figtree-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/jost-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/app.css">
 </head>
@@ -26,29 +27,32 @@
 
 <div id="ui">
   <header id="top">
-    <button id="where" class="pill" aria-label="Change time and place"><span id="bearing">N</span><span id="clock"></span></button>
+    <button id="where" class="pill" aria-label="Time travel"><span id="clock"></span></button>
+    <button id="now" class="pill" hidden>Back to now</button>
     <div class="grow"></div>
+    <p id="heading"><b></b><span></span></p>
     <button id="btn-cam" class="round" aria-label="Show the camera behind the sky" aria-pressed="false"></button>
-    <button id="btn-shot" class="round" aria-label="Take a picture of the sky"></button>
   </header>
 
   <div id="rail" role="slider" tabindex="0" aria-label="Depth: distance layer to focus on" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-valuetext="All distances">
-    <div class="track"></div><div class="ticks"></div><div class="thumb"><i></i><b></b></div>
+    <div class="track"></div><div class="ticks"></div><div class="thumb"><i></i><b></b></div><span class="end e-far">Far</span><span class="end e-near">Near</span>
   </div>
-  <button id="rail-all" aria-label="Show every distance at once">All</button>
+  <button id="rail-all" class="pill" hidden>Show all</button>
   <div id="depth" aria-live="polite"><div class="d-layer"></div><div class="d-dist"></div><div class="d-then"></div></div>
 
-  <div id="guide" hidden><span></span><button aria-label="Stop guiding">Stop</button></div>
-  <button id="chip" hidden><i></i><span class="c-name"></span><span class="c-sub"></span></button>
-  <button id="motion" class="pill" aria-pressed="false"></button>
+  <div id="guide" hidden><p><b></b><span></span></p><button aria-label="Stop guiding">Stop</button></div>
+  <button id="chip" hidden><canvas width="1" height="1"></canvas><span class="c-name"></span><span class="c-sub"></span><i></i></button>
+  <div id="hint" role="status"></div>
 
   <nav id="dock">
-    <button data-p="search"></button><button data-p="tonight"></button><button data-p="journeys"></button><button data-p="time"></button><button data-p="view"></button>
+    <button data-p="search"></button><button data-p="tonight"></button>
+    <button id="motion" aria-pressed="false"></button>
+    <button data-p="journeys"></button><button data-p="view"></button>
   </nav>
 </div>
 
-<section id="sheet" aria-hidden="true" inert><div class="grab" role="button" tabindex="0" aria-label="Close"></div><div class="body"></div></section>
-<div id="toast" role="status"></div>
+<section id="sheet" aria-hidden="true" inert><div class="grab" role="button" tabindex="0" aria-label="Resize or close"></div><button id="x" aria-label="Close"></button><div class="body"></div></section>
+<div id="toast" role="status"><span></span><button hidden></button></div>
 
 <section id="intro">
   <div class="in">

@@ -8,16 +8,15 @@ export class Motion {
   async start() {
     const D = window.DeviceOrientationEvent
     if (!D) return false
-    if (typeof D.requestPermission === 'function') {
-      try { if (await D.requestPermission() !== 'granted') return false } catch { return false }
-    }
+    let wait = 2500 // some Android browsers report a refusal yet still deliver readings, so listen either way
+    if (typeof D.requestPermission === 'function') { try { if (await D.requestPermission() !== 'granted') wait = 900 } catch { wait = 900 } }
     if (!this.h) {
       this.h = e => this.read(e, e.type === 'deviceorientationabsolute' || e.absolute === true)
       addEventListener('deviceorientationabsolute', this.h); addEventListener('deviceorientation', this.h)
     }
     if (this.q) return true
     return new Promise(res => {
-      const t0 = performance.now(), iv = setInterval(() => { if (this.q || performance.now() - t0 > 2500) { clearInterval(iv); res(!!this.q) } }, 60)
+      const t0 = performance.now(), iv = setInterval(() => { if (this.q || performance.now() - t0 > wait) { clearInterval(iv); res(!!this.q) } }, 60)
     })
   }
   read(e, absolute) {

@@ -17,9 +17,14 @@ export const motion = new Motion(), drone = new Drone()
 // ---------------------------------------------------------------- time, place and ephemerides
 export const jd = () => E.jdOf(S.t)
 export function setTime(ms, live = false) { S.t = ms; S.live = live; if (live) S.rate = 1; solarAt = 0; minorAt = 0 }
-export function setLocation(lat, lon, rough = false) {
-  S.loc = { lat, lon, rough }; store.set('loc', S.loc); solarAt = minorAt = 0
+export function setLocation(lat, lon, rough = false, more = S.loc.lat === lat && S.loc.lon === lon ? { name: S.loc.name, manual: S.loc.manual } : {}) {
+  S.loc = { lat, lon, rough, ...more }; store.set('loc', S.loc); solarAt = minorAt = 0
   motion.decl = E.declination(lat, lon, 2000 + (jd() - 2451545) / 365.25)
+}
+/** let the sky wheel round to another moment instead of jumping there */
+export function glideTo(ms, live = false) {
+  if (calm || Math.abs(ms - S.t) > 40 * 864e5) { setTime(ms, live); if (!live) S.rate = 0; return }
+  S.live = false; S.rate = 0; S.glide = { a: S.t, b: ms, t0: performance.now(), ms: clamp(500 + Math.abs(ms - S.t) / 3e4, 600, 1800), live }
 }
 export const saveShow = () => store.set('show', S.show)
 export const enuOf = dir => apply(frame.toENU, dir)
@@ -62,11 +67,11 @@ const syncFree = () => { const v = viewENU(); S.az = mod(Math.atan2(v[0], v[1]) 
 
 export async function followPhone(silent) {
   const ok = await motion.start()
-  if (!ok) { if (!silent) toast(Motion.supported() ? 'No motion readings. Allow motion access in your browser settings, then reload.' : 'This device has no motion sensors, so drag to look around.'); return false }
+  if (!ok) { if (!silent) toast(Motion.supported() ? 'Astra cannot feel your phone move. Allow motion access in your browser settings, then reload.' : 'This device has no motion sensors, so drag to look around.'); return false }
   setLocation(S.loc.lat, S.loc.lon, S.loc.rough)
-  S.mode = 'motion'; S.fly = S.follow = null; S.vel = [0, 0]; ui.motion()
+  S.resume = false; S.mode = 'motion'; S.fly = S.follow = null; S.vel = [0, 0]; ui.motion()
   if (motion.kind === 'ios' && !motion.aligned) setTimeout(() => { if (!motion.aligned && S.mode === 'motion') toast('Hold your phone upright for a moment so the compass can settle.') }, 1800)
-  if (motion.kind === 'relative') toast('No compass here. Turn on View, then Align, to line up the sky by hand.')
+  if (motion.kind === 'relative' && !motion.told) toast('This phone has no compass, so north is a guess.', { label: 'Line it up', fn: () => ui.align() }); motion.told = true
   return true
 }
 export function freeLook() { if (S.mode === 'free') return; syncFree(); S.mode = 'free'; ui.motion() }
@@ -146,53 +151,72 @@ function eligible(o, thr, lim) {
   if (!S.show.minor && o.o) p = -99
   return p - thr
 }
-const labelGap = o => o.id === 'moon' || o.id === 'sun' ? 28 : o.prio >= 7 ? 15 : 10
+/** Names are painted once at full device resolution, with a soft dark halo, then stamped: crisp, and cheap on a phone. */
+const plates = new Map()
+function plate(text, size, weight, color, track = 0) {
+  const key = `${text}|${size}|${weight}|${color}`; let p = plates.get(key); if (p) return p
+  if (plates.size > 420) for (const k of [...plates.keys()].slice(0, 140)) plates.delete(k)
+  const c = document.createElement('canvas'), g = c.getContext('2d'), font = `${weight} ${size}px Figtree, system-ui, sans-serif`, pad = 9, set = () => { g.setTransform(dpr, 0, 0, dpr, 0, 0); g.font = font; if (track) g.letterSpacing = `${track}px`; g.textBaseline = 'middle'; g.lineJoin = 'round' }
+  set(); const w = g.measureText(text).width, h = size * 1.3; c.width = Math.ceil((w + pad * 2) * dpr); c.height = Math.ceil((h + pad * 2) * dpr); set()
+  const x = pad, y = pad + h / 2; g.shadowColor = 'rgba(3,5,12,.95)'; g.shadowBlur = 7 * dpr; g.strokeStyle = 'rgba(3,5,12,.55)'; g.lineWidth = 3; g.strokeText(text, x, y); g.shadowBlur = 3 * dpr; g.strokeText(text, x, y); g.shadowColor = 'transparent'; g.fillStyle = color; g.fillText(text, x, y)
+  p = { c, w, h, pad }; if (fontsIn) plates.set(key, p); return p
+}
+let fontsIn = false
+const stamp = (p, x, y, a) => { cx.globalAlpha = a; cx.drawImage(p.c, Math.round((x - p.pad) * dpr) / dpr, Math.round((y - p.h / 2 - p.pad) * dpr) / dpr, p.c.width / dpr, p.c.height / dpr) }
+/** near-white, with just enough of the depth colour left to read distance at a glance */
+const inkFor = (t, main) => S.red ? (main ? '#ff5a44' : '#d8432f') : `rgb(${depthRGB(t).map(v => Math.round(lerp(v, 255, main ? .62 : .5))).join(',')})`
+/** how far a name must stand off so it never sits on the thing it names, or on the ring */
+const standOff = (o, near) => { const k = H / 2 / Math.tan(S.fov * D2R / 2), r = PX[o.id] ? PX[o.id] / 2 : o.mp ? Math.max(o.sz * k, o.mp / 2) * .62 : o.prio >= 7 ? 6 : 3; return Math.max(Math.min(r, 60) + 8, near ? 32 : 0) }
 function overlay(now, dt) {
   cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, W, H)
   const hk = S.hero?.k ?? 0; if (!S.ready || hk > .5) return
   S.dim = lerp(S.dim ?? 1, S.reading ? .12 : 1, 1 - Math.exp(-dt * 8)); const vis = (1 - hk * 2) * S.dim; cx.globalAlpha = vis; const col = (t, a) => S.red ? `rgba(230,60,40,${a})` : depthColor(t, a)
   const lim = limMag(), thr = lerp(-1.5, 6.6, smooth(4, 72, S.fov)), fwd = mul(c2w.map(r => r[2]), -1), cosR = Math.cos(Math.min(89, S.fov * .5 * Math.hypot(1, W / H) + 4) * D2R)
   cx.textBaseline = 'middle'
-  // constellation names
+  const cons = []
   if (S.show.lines && now - conAt > 160) { conAt = now; let b = 14, id = -1; C.cons.forEach((c, i) => { if (dot(c.dir, fwd) < .7) return; for (const p of c.pts) { const s = sep(p, fwd); if (s < b) { b = s; id = i } } }); activeCon = id }
   if (S.show.lines && S.show.names && S.focus.on < .5) for (let i = 0; i < C.cons.length; i++) {
-    const c = C.cons[i]; if (!c.lines.length || dot(c.dir, fwd) < .3) continue; const p = project(c.dir); if (!p) continue
+    const c = C.cons[i]; if (!c.lines.length || dot(c.dir, fwd) < .3) continue; const p = project(c.dir); if (!p || p[1] > H - 180 || p[1] < 76) continue
     const on = i === activeCon; if (!on && c.rank > 2 && S.fov > 60) continue
-    cx.textAlign = 'center'; cx.letterSpacing = '2px'; cx.font = `${on ? 500 : 400} ${on ? 16 : 14}px Jost`; cx.fillStyle = S.red ? `rgba(200,50,40,${on ? .7 : .35})` : on ? 'rgba(255,226,176,.85)' : 'rgba(168,190,236,.42)'; cx.fillText(c.name, p[0], p[1]); cx.letterSpacing = '0px'
+    const q = plate(c.name, on ? 17 : 15, on ? 650 : 550, S.red ? '#c23c2a' : on ? '#ffe9c2' : '#b9c9ec', 1.6); cons.push([q, p[0] - q.w / 2, p[1], on])
   }
   // compass points
   if (S.show.horizon) ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'].forEach((n, i) => {
     const a = i * 45 * D2R, p = project(apply(transpose(frame.toENU), [Math.sin(a), Math.cos(a), -.012])); if (!p) return
-    cx.textAlign = 'center'; cx.font = `${i % 2 ? 400 : 600} ${i % 2 ? 13 : 17}px Jost`; cx.fillStyle = S.red ? 'rgba(230,60,40,.8)' : `rgba(244,239,228,${i % 2 ? .6 : .92})`; cx.fillText(n, p[0], p[1] + 14)
+    const q = plate(n, i % 2 ? 14 : 19, 700, S.red ? '#ff5a44' : '#fffaf0'); stamp(q, p[0] - q.w / 2, p[1] + 16, (i % 2 ? .7 : 1) * vis)
   })
   // objects: collect, sort by importance, place without overlaps
-  const cand = []; let best = null, bs = 58
+  const cand = [], discs = []; let best = null, bs = 58
   for (const o of C.list) {
     const d = dot(o.shown ?? o.dir, fwd); if (d < cosR) continue
     const e = o === S.guide || o === S.follow ? 50 : eligible(o, thr, lim); if (e < -2.2) continue
     const p = project(o.shown ?? o.dir); if (!p || p[0] < -20 || p[0] > W + 20 || p[1] < 0 || p[1] > H) continue
-    const r = Math.hypot(p[0] - W / 2, p[1] - H / 2) - Math.min(20, e * 2.2); if (r < bs) { bs = r; best = o }
+    const r = Math.hypot(p[0] - W / 2, p[1] - H / 2) - Math.min(20, e * 2.2) - (o === S.near ? 12 : 0); if (r < bs) { bs = r; best = o }
+    if (PX[o.id]) { const r = PX[o.id] / 2; discs.push([p[0] - r, p[1] - r, p[0] + r, p[1] + r]) }
     if (e > 0) cand.push([e, o, p])
   }
-  if (best !== S.near) { S.near = best; ui.chip(best); if (best && S.mode === 'motion' && best.prio > 6) navigator.vibrate?.(8) }
+  if (best !== S.near) { S.near = best; ui.chip(S.guide ? null : best); if (best && S.mode === 'motion' && best.prio > 6) navigator.vibrate?.(8) }
   cand.sort((a, b) => b[0] - a[0])
-  const boxes = [[W - 62, H * .22, W, H * .76], [0, 0, W, 60], [0, H - 90, W, H]], live = new Set(), max = (W > 700 ? 60 : 30) * (S.focus.on > .5 ? .45 : 1)
+  cx.globalAlpha = vis; const boxes = [[W - 62, H * .22, W, H * .76], [0, 0, W, 60], [0, H - 96, W, H], ...(S.guide ? [[W / 2 - 78, H / 2 - 78, W / 2 + 78, H / 2 + 78]] : []), ...((S.near || S.guide) && !S.quiet ? [ui.chipBox()] : []), ...discs], live = new Set(), max = (W > 700 ? 60 : 30) * (S.focus.on > .5 ? .45 : 1)
   if (S.show.names) for (const [, o, p] of cand) {
     if (live.size > max) break
-    const main = o.prio >= 7, two = S.focus.on > .5 || (main && o === S.near), fs = main ? 16 : 14, w = (o.name.length * fs * .5) + 8, x = p[0] + labelGap(o), y = p[1], b = [x - 4, y - 10, x + w, y + (two ? 24 : 10)]
-    if (boxes.some(c => b[0] < c[2] && b[2] > c[0] && b[1] < c[3] && b[3] > c[1])) continue
-    boxes.push(b); live.add(o); if (!fades.has(o)) fades.set(o, 0)
+    const main = o.prio >= 7, two = S.focus.on > .5 && o.ly, q = plate(o.name, main ? 17 : 15, main ? 650 : 550, inkFor(o.t, main)), old = fades.get(o), gap = standOff(o, o === S.near && bs < 40)
+    // to the right if there is room, otherwise to the left; keep the side it already has
+    let side = 0; for (const d of old?.side < 0 ? [-1, 1] : [1, -1]) { const x = d > 0 ? p[0] + gap : p[0] - gap - q.w, b = [x - 7, p[1] - 13, x + q.w + 7, p[1] + (two ? 29 : 13)]; if (b[0] < 0 || b[2] > W || boxes.some(c => b[0] < c[2] && b[2] > c[0] && b[1] < c[3] && b[3] > c[1])) continue; side = d; boxes.push(b); break }
+    if (!side) continue
+    live.add(o); if (old) { if (old.side !== side) { old.side = side; old.a = 0; old.gap = gap } old.to = gap } else fades.set(o, { a: 0, side, gap, to: gap })
   }
-  cx.textAlign = 'left'
-  for (const [o, a0] of fades) {
-    const a = a0 + ((live.has(o) ? 1 : 0) - a0) * (1 - Math.exp(-dt * 9)); if (a < .02 && !live.has(o)) { fades.delete(o); continue } fades.set(o, a)
-    const p = project(o.shown ?? o.dir); if (!p) continue
-    const main = o.prio >= 7, below = atmos() && enuOf(o.dir)[2] < 0 ? .55 : 1, x = p[0] + labelGap(o), al = a * below * vis
-    cx.font = `${main ? 500 : 400} ${main ? 16 : 14}px Jost`; cx.lineWidth = 3; cx.lineJoin = 'round'; cx.strokeStyle = `rgba(4,6,12,${.62 * al})`; cx.strokeText(o.name, x, p[1]); cx.fillStyle = col(o.t, (main ? .98 : .8) * al); cx.fillText(o.name, x, p[1])
-    if (S.focus.on > .5 && o.ly) { cx.font = '400 13px Jost'; cx.fillStyle = S.red ? `rgba(200,50,40,${.7 * al})` : `rgba(200,208,226,${.8 * al})`; cx.fillText(shortDist(o.ly), x, p[1] + 16) }
+  for (const [q, x, y, on] of cons) { const b = [x - 4, y - 11, x + q.w + 4, y + 11]; if (!boxes.some((c, i) => i > 0 && b[0] < c[2] && b[2] > c[0] && b[1] < c[3] && b[3] > c[1])) stamp(q, x, y, (on ? .95 : .62) * vis) }
+  for (const [o, f] of fades) {
+    f.a += ((live.has(o) ? 1 : 0) - f.a) * (1 - Math.exp(-dt * 9)); if (f.a < .02 && !live.has(o)) { fades.delete(o); continue }
+    f.gap += (f.to - f.gap) * (1 - Math.exp(-dt * 12)); const p = project(o.shown ?? o.dir); if (!p) continue
+    const main = o.prio >= 7, below = atmos() && enuOf(o.dir)[2] < 0 ? .66 : 1, al = f.a * below * vis, q = plate(o.name, main ? 17 : 15, main ? 650 : 550, inkFor(o.t, main)), x = f.side > 0 ? p[0] + f.gap : p[0] - f.gap - q.w
+    stamp(q, x, p[1], al); f.box = [x - 6, p[1] - 14, x + q.w + 6, p[1] + 14]
+    if (S.focus.on > .5 && o.ly) { const d = plate(shortDist(o.ly), 13.5, 500, S.red ? '#c23c2a' : '#d5dbea'); stamp(d, f.side > 0 ? x : x + q.w - d.w, p[1] + 18, al * S.focus.on) }
   }
+  cx.globalAlpha = 1
   // reticle: a ring that leans towards whatever you are looking at
-  const tp = best && project(best.shown ?? best.dir), goal = tp && bs < 40 ? tp : [W / 2, H / 2], k = 1 - Math.exp(-dt * 10); ret[0] += (goal[0] - ret[0]) * k; ret[1] += (goal[1] - ret[1]) * k; ret[2] += ((tp ? 24 : 15) - ret[2]) * k
+  const tp = best && project(best.shown ?? best.dir), goal = tp && bs < 40 && !S.guide ? tp : [W / 2, H / 2], k = 1 - Math.exp(-dt * 10); ret[0] += (goal[0] - ret[0]) * k; ret[1] += (goal[1] - ret[1]) * k; ret[2] += ((tp ? 24 : 15) - ret[2]) * k
   cx.lineWidth = 1.5; cx.strokeStyle = best ? col(best.t, .95 * vis) : `rgba(244,239,228,${.5 * vis})`
   for (let i = 0; i < 4; i++) { cx.beginPath(); cx.arc(ret[0], ret[1], ret[2], i * TAU / 4 + .32 + TAU / 8, (i + 1) * TAU / 4 - .32 + TAU / 8); cx.stroke() }
   if (S.guide) drawGuide(now)
@@ -201,14 +225,14 @@ const ret = [0, 0, 15], atmos = () => S.show.horizon && !S.ar
 function drawGuide(now) {
   const o = S.guide, v = apply(V, o.dir), s = Math.acos(clamp(-v[2], -1, 1)) * R2D, a = Math.atan2(v[1], v[0]), x = W / 2, y = H / 2, c = depthColor(o.t)
   if (s < Math.min(5, S.fov * .09)) {
-    if (!o.found) { o.found = now; navigator.vibrate?.([18, 60, 30]); drone.chime(o.t); ui.guide(`There it is: ${o.name}`) }
+    if (!o.found) { o.found = now; navigator.vibrate?.([18, 60, 30]); drone.chime(o.t); ui.guide(o.name, 'There it is') }
     const k = (now - o.found) / 1100; if (k < 1) { cx.beginPath(); cx.arc(x, y, 24 + k * 70, 0, TAU); cx.strokeStyle = c; cx.globalAlpha = 1 - k; cx.lineWidth = 2; cx.stroke(); cx.globalAlpha = 1 }
     if (now - o.found > 2600) { o.found = 0; S.guide = null; ui.guide(null) }
     return
   }
   o.found = 0
   const h = v[0] > 0 ? 'right' : 'left', yv = v[1], big = Math.abs(v[0]) > Math.abs(v[1]) * .45 || v[2] > 0, up = yv > .12 ? 'up' : yv < -.12 ? 'down' : ''
-  ui.guide(`${Math.round(s)}° ${big ? `to your ${h}` : ''}${big && up ? ', ' : ''}${up}`)
+  ui.guide(o.name, `${big ? `Turn ${h}` : ''}${big && up ? ' and ' : ''}${up ? (big ? up : `Tilt ${up}`) : ''}, ${Math.round(s)}°`)
   const R = 52 + 5 * Math.sin(now / 260); cx.save(); cx.translate(x + Math.cos(a) * R, y - Math.sin(a) * R); cx.rotate(-a); cx.fillStyle = c; cx.beginPath(); cx.moveTo(15, 0); cx.lineTo(-7, -10); cx.lineTo(-3, 0); cx.lineTo(-7, 10); cx.closePath(); cx.fill(); cx.restore()
 }
 
@@ -217,7 +241,7 @@ function pick(x, y) {
   const lim = limMag(), thr = lerp(-1.5, 6.6, smooth(4, 72, S.fov)); let best = null, bs = 34
   for (const o of C.list) {
     if (o.type === 'constellation') continue; const e = eligible(o, thr, lim); if (e < -4.5) continue; const p = project(o.shown ?? o.dir); if (!p) continue
-    const lab = fades.get(o) > .5 && x > p[0] && x < p[0] + 20 + o.name.length * 8 && Math.abs(y - p[1]) < 15, r = lab ? 4 : Math.hypot(p[0] - x, p[1] - y) - Math.min(8, Math.max(0, e)); if (r < bs) { bs = r; best = o }
+    const fb = fades.get(o)?.box, lab = fb && x > fb[0] && x < fb[2] && y > fb[1] && y < fb[3], r = lab ? 4 : Math.hypot(p[0] - x, p[1] - y) - Math.min(8, Math.max(0, e)); if (r < bs) { bs = r; best = o }
   }
   if (best) return best
   const st = C.stars, n = sky.countTo(lim + .6), k = Math.tan(S.fov * D2R / 2) / (H / 2), ray = norm(apply(c2w, [(x - W / 2) * k, (H / 2 - y) * k, -1])); let bi = -1, bd = Math.cos(Math.atan(26 * k))
@@ -230,7 +254,8 @@ export const lookOf = o => o.look ?? (o.star !== undefined ? starInfo(o).look : 
 
 // ---------------------------------------------------------------- opening things up close
 export function open(o, opt = {}) {
-  if (o.type === 'constellation') { flyTo(o, 55); ui.detail(o); return }
+  if (S.mode === 'motion') S.resume = true // go back to following the phone afterwards
+  if (o.type === 'constellation') { S.sel = null; flyTo(o, 55); ui.detail(o); return }
   S.guide = null; ui.guide(null); S.sel = o; S.touched = performance.now()
   if (S.ready && !opt.stay) flyTo(o, Math.min(S.fov, 32), opt.ms ?? 1300)
   const look = lookOf(o), b = o.eph
@@ -239,7 +264,7 @@ export function open(o, opt = {}) {
   if (S.focus.want || opt.depth) focusDepth(o.t)
   ui.detail(o)
 }
-export function close() { if (S.hero) S.hero.want = 0; S.sel = null; S.journey = null; S.follow = null }
+export function close() { if (S.hero) S.hero.want = 0; if (S.journey) focusDepth(S.focus.to, false); S.sel = null; S.journey = null; S.follow = null; if (S.resume) followPhone(true) }
 export function guideTo(o) { S.guide = o; if (S.mode !== 'motion') { S.guide = null; flyTo(o, Math.min(S.fov, 40)) } }
 
 function heroFrame(dt, now) {
@@ -266,7 +291,7 @@ glc.addEventListener('pointermove', e => {
   if (ptr.size === 2) { const [a, b] = [...ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (!drag.hero && drag.d) { S.fly = null; setFov(S.fov * drag.d / d) } drag.d = d; return }
   drag.moved += Math.abs(dx) + Math.abs(dy); if (drag.moved < 7) return
   if (drag.hero) { const h = S.hero; if (h) { h.yaw -= dx * .008; h.pitch = clamp(h.pitch - dy * .006, -1.3, 1.3); h.vy = -dx * .3; h.face = 0 } return }
-  if (S.mode === 'motion') { if (S.aligning) { motion.user -= dx * S.fov / H; return } if (drag.moved < 34) return; freeLook(); toast('Moving by touch. Tap “Follow phone” to go back.') }
+  if (S.mode === 'motion') { if (S.aligning) { motion.user -= dx * S.fov / H; return } if (drag.moved < 34) return; freeLook(); toast('Exploring by touch.', { label: 'Follow phone', fn: () => followPhone() }) }
   S.fly = null; S.follow = null; drag.on = true
   const k = S.fov / H, c = Math.max(.18, Math.cos(S.alt * D2R)); S.az = mod(S.az - dx * k / c, 360); S.alt = clamp(S.alt + dy * k, -89.5, 89.5)
   const dtm = Math.max(8, performance.now() - drag.t) / 1000; drag.t = performance.now(); S.vel = [lerp(S.vel[0], -dx * k / c / dtm, .4), lerp(S.vel[1], dy * k / dtm, .4)]
@@ -278,7 +303,7 @@ const up = e => {
   if (tap && drag.hero) { ui.closeSheet(); drag.hero = false; return } drag.hero = false
   if (!tap) return
   if (ui.isOpen()) { ui.closeSheet(); return }
-  const o = pick(e.clientX, e.clientY); if (o) open(o); else { S.quiet = !S.quiet; document.body.classList.toggle('quiet', S.quiet) }
+  const o = pick(e.clientX, e.clientY); if (o) open(o); else { S.quiet = !S.quiet; document.body.classList.toggle('quiet', S.quiet); if (S.quiet && !store.get('quietTold', false)) { store.set('quietTold', true); toast('Controls hidden. Tap the sky to bring them back.') } }
 }
 glc.addEventListener('pointerup', up); glc.addEventListener('pointercancel', up)
 glc.addEventListener('wheel', e => { e.preventDefault(); if (S.hero || !S.ready) return; S.fly = null; setFov(S.fov * Math.exp(e.deltaY * .0012)); S.touched = performance.now() }, { passive: false })
@@ -292,7 +317,7 @@ addEventListener('keydown', e => {
 
 // ---------------------------------------------------------------- frame loop
 function resize() {
-  W = innerWidth; H = innerHeight; dpr = Math.min(devicePixelRatio || 1, 2.5)
+  W = innerWidth; H = innerHeight; dpr = Math.min(devicePixelRatio || 1, 3); plates.clear()
   ov.width = Math.round(W * dpr); ov.height = Math.round(H * dpr)
   const r = Math.min(devicePixelRatio || 1, 2) * quality; sky.resize(Math.round(W * r), Math.round(H * r)); ret[0] = W / 2; ret[1] = H / 2
 }
@@ -305,7 +330,8 @@ function tick(now) {
     slow = raw > .027 ? slow + 1 : Math.max(0, slow - 2); fast = raw < .0185 ? fast + 1 : 0
     if (slow > 26 && quality > .5) { quality *= .85; slow = 0; resize() } else if (fast > 900 && quality < 1) { quality = Math.min(1, quality * 1.1); fast = 0; resize() }
   }
-  if (S.live) S.t = Date.now(); else S.t += dt * 1000 * S.rate
+  if (S.glide) { const g = S.glide, k = clamp((now - g.t0) / g.ms); S.t = lerp(g.a, g.live ? Date.now() : g.b, smooth(0, 1, k)); minorAt = 0; if (k >= 1) { S.glide = null; setTime(g.live ? Date.now() : g.b, g.live); if (!g.live) S.rate = 0 } }
+  else if (S.live) S.t = Date.now(); else S.t += dt * 1000 * S.rate
   updateSolar(now); updateCamera(dt, now); updateFocus(dt)
   c2w = matmul(transpose(frame.toENU), cam); V = transpose(c2w)
   if (S.focus.on > .02 && Math.abs(S.t - (buildOrbits.at ?? 0)) > 864e5) buildOrbits()
@@ -325,7 +351,7 @@ export function capture() {
       const c = document.createElement('canvas'); c.width = sky.w; c.height = sky.h; const g = c.getContext('2d'), v = $('#cam')
       if (S.ar && v.videoWidth) { const k = Math.max(c.width / v.videoWidth, c.height / v.videoHeight), a = v.videoWidth * k, b = v.videoHeight * k; g.drawImage(v, (c.width - a) / 2, (c.height - b) / 2, a, b) } else { g.fillStyle = '#05070d'; g.fillRect(0, 0, c.width, c.height) }
       g.drawImage(glc, 0, 0); g.drawImage(ov, 0, 0, c.width, c.height)
-      const u = c.width / W, d = new Date(S.t); g.fillStyle = 'rgba(244,239,228,.92)'; g.font = `400 ${26 * u}px Jost`; g.textBaseline = 'alphabetic'; g.fillText('Astra', 20 * u, c.height - 40 * u); g.font = `400 ${14 * u}px Jost`; g.fillText(d.toLocaleString([], { dateStyle: 'long', timeStyle: 'short' }), 20 * u, c.height - 20 * u)
+      const u = c.width / W, d = new Date(S.t); g.fillStyle = 'rgba(244,239,228,.92)'; g.font = `400 ${26 * u}px Jost`; g.textBaseline = 'alphabetic'; g.fillText('Astra', 20 * u, c.height - 40 * u); g.font = `500 ${14 * u}px Figtree`; g.fillText(d.toLocaleString([], { dateStyle: 'long', timeStyle: 'short' }), 20 * u, c.height - 20 * u)
       c.toBlob(res, 'image/jpeg', .93)
     }
   })
@@ -333,6 +359,10 @@ export function capture() {
 /** small rendered portrait for lists */
 export function thumb(o, canvas, opt = {}) {
   const m = lookOf(o); if (!m) return
+  if (o.id === 'moon' && !opt.rot) { // the real Moon: tonight's phase and face, tilted the way it hangs in your sky
+    const b = ss.moon, z = mul(b.dir, -1), x = norm(cross(frame.up ?? frame.toENU[2], z)), y = cross(z, x), view = v => [dot(v, x), dot(v, y), dot(v, z)]
+    opt = { light: view(norm(mul(b.helio, -1))), rot: axesOf('moon', b).map(view) }
+  }
   const gl = sky.gl, n = 184; thumb.t ??= sky.tile ? { w: 256, h: 256, fb: sky.tile.fb, tex: sky.tile.tex } : null; if (!thumb.t) return
   gl.bindFramebuffer(gl.FRAMEBUFFER, thumb.t.fb); gl.viewport(0, 0, 256, 256); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
   sky.models.draw(m, { rot: opt.rot ?? Models.view(m), time: 9, steps: 30, px: .7, mapW: 1024, light: opt.light ?? [.55, .35, .8], earthshine: opt.light ? .03 : 0 }); gl.disable(gl.BLEND)
@@ -344,7 +374,7 @@ export function thumb(o, canvas, opt = {}) {
 }
 
 let toastT
-export function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 4200) }
+export function toast(m, act) { const t = $('#toast'), b = t.lastElementChild; t.firstElementChild.textContent = m; b.hidden = !act; if (act) { b.textContent = act.label; b.onclick = () => { t.classList.remove('on'); act.fn() } } t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), act ? 6500 : 3800) }
 
 export async function toggleCamera() {
   const v = $('#cam')
@@ -353,7 +383,7 @@ export async function toggleCamera() {
 }
 export async function locate() {
   if (!navigator.geolocation) return false
-  const ask = () => new Promise(r => navigator.geolocation.getCurrentPosition(p => { setLocation(+p.coords.latitude.toFixed(3), +p.coords.longitude.toFixed(3)); r(0) }, e => r(e.code), { timeout: 12000, maximumAge: 6e5 }))
+  const ask = () => new Promise(r => navigator.geolocation.getCurrentPosition(p => { setLocation(+p.coords.latitude.toFixed(3), +p.coords.longitude.toFixed(3), false, {}); ui.namePlace(); r(0) }, e => r(e.code), { timeout: 12000, maximumAge: 6e5 }))
   let e = await ask(); if (e > 1) { await new Promise(r => setTimeout(r, 1200)); e = await ask() } // a first miss is common; a refusal (1) is final
   return !e
 }
@@ -367,9 +397,11 @@ function sweep() {
 async function begin(useMotion) {
   if (S.ready) return
   S.ready = true; document.body.classList.remove('intro'); S.fov = 82
-  if (useMotion) followPhone(true).then(ok => { if (!ok) toast('No motion readings, so drag to look around.') }); else flyTo(C.byId.get(ss.moon && altAz(ss.moon.dir).alt > 8 ? 'moon' : 'jupiter'), 68, 2600)
+  const m = useMotion ? followPhone(true).then(ok => { if (!ok) toast('Astra cannot feel your phone move, so drag to look around.') }) : Promise.resolve()
+  if (!useMotion) flyTo(C.byId.get(ss.moon && altAz(ss.moon.dir).alt > 8 ? 'moon' : 'jupiter'), 68, 2600)
   setTimeout(() => { S.follow = null }, 2700)
-  locate().then(ok => { if (!ok && S.loc.rough) toast('Using a rough location. Set yours under View for exact positions.') })
+  // one permission question at a time
+  if (!S.loc.manual) m.then(locate).then(ok => { if (!ok && S.loc.rough) toast('Your location is only a guess for now.', { label: 'Set it', fn: () => ui.place() }) })
   S.fly || setTimeout(() => setFov(68), 50); sweep()
 }
 
@@ -378,11 +410,11 @@ async function main() {
   const go = $('#go'), P = [0, 0], prog = () => go.style.setProperty('--p', P[0] * .7 + P[1] * .3)
   const img = new Image(); img.src = 'data/milkyway.webp'
   try { C = await loadCatalog(p => { P[0] = p; prog() }); await img.decode(); P[1] = 1; prog() } catch (e) { console.error(e); $('#intro-line').textContent = 'The star catalogue did not load. Check your connection and reload.'; go.hidden = true; return }
-  sky.setMilkyWay(img); sky.setStars(C.stars); sky.setSprites(C.specs, C.sprites)
+  sky.setMilkyWay(img); sky.setStars(C.stars); sky.setSprites(C.specs, C.sprites); C.sprites.forEach(x => { x.o.sz = x.size; x.o.mp = x.minPx })
   // nearest and most famous first, so they are painted by the time you look
   const pr = new Map(C.sprites.map(s => [s.layer, -s.o.prio])); C.sprites.forEach(s => pr.set(s.layer, Math.min(pr.get(s.layer), -s.o.prio))); sky.queue.sort((a, b) => pr.get(a) - pr.get(b))
   const segs = []; C.cons.forEach((c, id) => c.lines.forEach(l => { for (let i = 1; i < l.length; i++) segs.push({ a: sph(...l[i - 1]), b: sph(...l[i]), kind: 0, id, alpha: 1, gap: true }) })); sky.setLines('con', segs)
-  ui = new UI(C); document.fonts?.load('400 16px Jost'); resize(); addEventListener('resize', resize); setLocation(S.loc.lat, S.loc.lon, S.loc.rough)
+  ui = new UI(C); Promise.all([400, 550, 650].map(w => document.fonts?.load(`${w} 16px Figtree`))).finally(() => { fontsIn = true }); resize(); addEventListener('resize', resize); setLocation(S.loc.lat, S.loc.lon, S.loc.rough)
   glc.addEventListener('webglcontextlost', e => { e.preventDefault(); setTimeout(() => location.reload(), 400) })
   // open on the galactic centre if it is up, otherwise the brightest part of the Milky Way above the horizon
   updateSolar(0); const mw = [[266, -29], [275, -14], [310, 41], [15, 61], [95, 15], [130, -46], [190, -61]].map(p => altAz(sph(...p))).sort((a, b) => Math.min(b.alt, 40) - Math.min(a.alt, 40))[0]; S.az = mw.az; S.alt = clamp(mw.alt - 4, 14, 60)
