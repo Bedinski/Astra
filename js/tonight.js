@@ -113,7 +113,7 @@ export function panel(ui, ms) {
 
     // town light
     box.append(el('h3', '', 'How dark is it where you are?')); const ls = el('div', 'seg'); Q.LIGHTS.forEach(([l], i) => { const b = el('button', '', l); b.setAttribute('aria-pressed', light?.i === i); b.onclick = () => { chooseLight(i); draw() }; ls.append(b) }); box.append(ls, el('p', 'fineprint', light?.chosen ? 'Chosen by you for this place.' : S.loc.rough ? 'A guess. Pick the one that fits.' : 'Guessed from the towns around you. Change it if it looks wrong.'))
-    const y = ui.body.scrollTop, was = n.contains(document.activeElement) ? document.activeElement.textContent : null; n.replaceChildren(box); if (was) [...n.querySelectorAll('button')].find(b => b.textContent === was)?.focus({ preventScroll: true }); ui.body.scrollTop = y
+    const y = ui.body.scrollTop, was = n.contains(document.activeElement) ? document.activeElement.textContent : null; n.replaceChildren(box); n.querySelectorAll('.seg').forEach((g, i) => ui.seat(g, `seen${i}`)); if (was) [...n.querySelectorAll('button')].find(b => b.textContent === was)?.focus({ preventScroll: true }); ui.body.scrollTop = y
   }
   light ??= { at: '', i: 1 }; draw()
   Promise.all([lightHere(() => ui.cities()).then(redo), weather()]).then(() => { drawn = 1; redo() })

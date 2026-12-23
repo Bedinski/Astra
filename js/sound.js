@@ -16,9 +16,15 @@ export class Drone {
   }
   stop() { if (this.ctx) { this.out.gain.linearRampToValueAtTime(0, this.ctx.currentTime + .8); setTimeout(() => this.ctx.suspend(), 1000) } }
   depth(t) { if (!this.ctx) return; const f = 146.8 * 2 ** (-t * 1.6), now = this.ctx.currentTime; this.v.forEach(v => v.o.frequency.setTargetAtTime(f * v.r, now, 1.6)); this.lp.frequency.setTargetAtTime(1500 - t * 1000, now, 1.5) }
-  chime(t = .5) {
+  /** one soft plucked note; pitch 0..1 climbs a pentatonic scale, so whatever you touch stays in tune with the drone */
+  note(pitch, vol = .1, ring = .5, wait = 0) {
     if (!this.ctx || this.ctx.state !== 'running') return
-    const c = this.ctx, o = c.createOscillator(), g = c.createGain(); o.frequency.value = 587 * 2 ** (-t); g.gain.setValueAtTime(.0001, c.currentTime); g.gain.exponentialRampToValueAtTime(.12, c.currentTime + .02); g.gain.exponentialRampToValueAtTime(.0001, c.currentTime + 2.2)
-    o.connect(g).connect(this.lp); o.start(); o.stop(c.currentTime + 2.3)
+    const c = this.ctx, t = c.currentTime + wait, n = Math.round((1 - pitch) * 14), f = 146.8 * 2 ** (Math.floor(n / 5) + [0, 2, 4, 7, 9][n % 5] / 12), o = c.createOscillator(), g = c.createGain()
+    o.type = 'triangle'; o.frequency.value = f; g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .008); g.gain.exponentialRampToValueAtTime(.0001, t + ring); o.connect(g).connect(this.lp); o.start(t); o.stop(t + ring + .05)
   }
+  /** near things ring high, far things low */
+  tap(t = .5) { this.note(t, .14, .7) }
+  tick(t = .5) { this.note(t, .06, .22) }
+  chime(t = .5) { this.note(t, .12, 2.2) }
+  found(t = .5) { this.note(t, .12, 1.6); this.note(Math.max(0, t - .22), .12, 2.4, .13) }
 }

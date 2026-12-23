@@ -10,6 +10,7 @@ import { UI } from './ui.js'
 import { S, store, calm } from './state.js'
 import { filterFor, init as initSeeing } from './tonight.js'
 import { say } from './clock.js'
+import { Spring, Speed, project, give, haptic } from './feel.js'
 
 const $ = s => document.querySelector(s)
 const glc = $('#gl'), ov = $('#ov'), cx = ov.getContext('2d')
@@ -18,7 +19,7 @@ export const motion = new Motion(), drone = new Drone()
 
 // ---------------------------------------------------------------- time, place and ephemerides
 export const jd = () => E.jdOf(S.t)
-export function setTime(ms, live = false) { S.t = ms; S.live = live; if (live) S.rate = 1; solarAt = 0; minorAt = 0 }
+export function setTime(ms, live = false) { S.coast = 0; S.t = ms; S.live = live; if (live) S.rate = 1; solarAt = 0; minorAt = 0 }
 export function setLocation(lat, lon, rough = false, more = S.loc.lat === lat && S.loc.lon === lon ? { name: S.loc.name, manual: S.loc.manual, tz: S.loc.tz } : {}) {
   S.loc = { lat, lon, rough, ...more }; store.set('loc', S.loc); solarAt = minorAt = 0; if (S.only) S.only.at = 0
   motion.decl = E.declination(lat, lon, 2000 + (jd() - 2451545) / 365.25)
@@ -26,7 +27,7 @@ export function setLocation(lat, lon, rough = false, more = S.loc.lat === lat &&
 /** let the sky wheel round to another moment instead of jumping there */
 export function glideTo(ms, live = false) {
   if (calm || Math.abs(ms - S.t) > 40 * 864e5) { setTime(ms, live); if (!live) S.rate = 0; return }
-  S.live = false; S.rate = 0; S.glide = { a: S.t, b: ms, t0: performance.now(), ms: clamp(500 + Math.abs(ms - S.t) / 3e4, 600, 1800), live }
+  S.coast = 0; S.live = false; S.rate = 0; S.glide = { a: S.t, b: ms, t0: performance.now(), ms: clamp(500 + Math.abs(ms - S.t) / 3e4, 600, 1800), live }
 }
 /** Show only what bare eyes or a small telescope would really pick up. kind: 'eye', 'scope' or null for everything. */
 export function only(kind, ms, live = true) {
@@ -117,7 +118,7 @@ function updateCamera(dt, now) {
     S.q = S.q ? slerp(S.q, target, 1 - Math.exp(-dt * lerp(5, 32, smooth(.12, 3.5, a)) * clamp(S.fov / 45, .3, 1))) : target
   } else {
     if (S.follow && !drag.on) { const a = altAz(S.follow.dir); S.az = a.az; S.alt = a.alt }
-    else if (!drag.on && (Math.abs(S.vel[0]) + Math.abs(S.vel[1])) > .02) { S.az += S.vel[0] * dt; S.alt = clamp(S.alt + S.vel[1] * dt, -89.5, 89.5); const d = Math.exp(-dt * 3.6); S.vel = [S.vel[0] * d, S.vel[1] * d] }
+    else if (!drag.on && (Math.abs(S.vel[0]) + Math.abs(S.vel[1])) > .02) { S.az += S.vel[0] * dt; S.alt += S.vel[1] * dt; if (Math.abs(S.alt) > 88) { S.alt = clamp(S.alt, -89.5, 89.5); S.vel[1] *= .8 } const d = Math.exp(-dt * 2.7); S.vel = [S.vel[0] * d, S.vel[1] * d] }
     if (!S.ready) S.az += dt * 1.1
     target = camQuat(S.az, S.alt); S.q = S.q && !drag.on ? slerp(S.q, target, 1 - Math.exp(-dt * 14)) : target
   }
@@ -160,7 +161,7 @@ function bodies() {
 }
 
 // ---------------------------------------------------------------- labels and pointing
-const project = dir => { const v = V, c0 = dot(v[0], dir), c1 = dot(v[1], dir), c2 = dot(v[2], dir); if (c2 > -.02) return null; const k = H / 2 / Math.tan(S.fov * D2R / 2); return [W / 2 + c0 / -c2 * k, H / 2 - c1 / -c2 * k] }
+const project2d = dir => { const v = V, c0 = dot(v[0], dir), c1 = dot(v[1], dir), c2 = dot(v[2], dir); if (c2 > -.02) return null; const k = H / 2 / Math.tan(S.fov * D2R / 2); return [W / 2 + c0 / -c2 * k, H / 2 - c1 / -c2 * k] }
 let V, c2w // world->camera rows, camera->world rows
 const fades = new Map()
 let activeCon = -1, conAt = 0
@@ -200,13 +201,13 @@ function overlay(now, dt) {
   const cons = []
   if (S.show.lines && now - conAt > 160) { conAt = now; let b = 14, id = -1; C.cons.forEach((c, i) => { if (dot(c.dir, fwd) < .7) return; for (const p of c.pts) { const s = sep(p, fwd); if (s < b) { b = s; id = i } } }); activeCon = id }
   if (S.show.lines && S.show.names && S.focus.on < .5) for (let i = 0; i < C.cons.length; i++) {
-    const c = C.cons[i]; if (!c.lines.length || dot(c.dir, fwd) < .3) continue; const p = project(c.dir); if (!p || p[1] > H - 180 || p[1] < 76) continue
+    const c = C.cons[i]; if (!c.lines.length || dot(c.dir, fwd) < .3) continue; const p = project2d(c.dir); if (!p || p[1] > H - 180 || p[1] < 76) continue
     const on = i === activeCon; if (!on && c.rank > 2 && S.fov > 60) continue
     const q = plate(c.name, on ? 17 : 15, on ? 650 : 550, S.red ? '#c23c2a' : on ? '#ffe9c2' : '#b9c9ec', 1.6); cons.push([q, p[0] - q.w / 2, p[1], on])
   }
   // compass points
   if (S.show.horizon) ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'].forEach((n, i) => {
-    const a = i * 45 * D2R, p = project(apply(transpose(frame.toENU), [Math.sin(a), Math.cos(a), -.012])); if (!p) return
+    const a = i * 45 * D2R, p = project2d(apply(transpose(frame.toENU), [Math.sin(a), Math.cos(a), -.012])); if (!p) return
     const q = plate(n, i % 2 ? 14 : 19, 700, S.red ? '#ff5a44' : '#fffaf0'); stamp(q, p[0] - q.w / 2, p[1] + 16, (i % 2 ? .7 : 1) * vis)
   })
   // objects: collect, sort by importance, place without overlaps
@@ -214,12 +215,12 @@ function overlay(now, dt) {
   for (const o of C.list) {
     const d = dot(o.shown ?? o.dir, fwd); if (d < cosR) continue
     const e = o === S.guide || o === S.follow ? 50 : eligible(o, thr, lim); if (e < -2.2) continue
-    const p = project(o.shown ?? o.dir); if (!p || p[0] < -20 || p[0] > W + 20 || p[1] < 0 || p[1] > H) continue
+    const p = project2d(o.shown ?? o.dir); if (!p || p[0] < -20 || p[0] > W + 20 || p[1] < 0 || p[1] > H) continue
     const r = Math.hypot(p[0] - W / 2, p[1] - H / 2) - Math.min(20, e * 2.2) - (o === S.near ? 12 : 0); if (r < bs) { bs = r; best = o }
     if (PX[o.id]) { const r = PX[o.id] / 2; discs.push([p[0] - r, p[1] - r, p[0] + r, p[1] + r]) }
     if (e > 0) cand.push([e, o, p])
   }
-  if (best !== S.near) { S.near = best; ui.chip(S.guide ? null : best); if (best && S.mode === 'motion' && best.prio > 6) navigator.vibrate?.(8) }
+  if (best !== S.near) { S.near = best; ui.chip(S.guide ? null : best); if (best && S.mode === 'motion' && best.prio > 6) haptic('tick') }
   cand.sort((a, b) => b[0] - a[0])
   cx.globalAlpha = vis; const boxes = [[W - 62, H * .18, W, H * .79], ...(S.near ? [[ret[0] - 22, ret[1] - 22, ret[0] + 22, ret[1] + 22]] : []), [0, 0, W, 60], [0, H - 96, W, H], ...(S.guide ? [[W / 2 - 78, H / 2 - 78, W / 2 + 78, H / 2 + 78]] : []), ...((S.near || S.guide) && !S.quiet ? [ui.chipBox()] : []), ...ui.markBox(), ...(S.only ? [[0, 60, 190, 118]] : []), ...discs], live = new Set(), max = (W > 700 ? 60 : 30) * (S.focus.on > .5 ? .45 : 1)
   if (S.show.names) for (const [, o, p] of cand) {
@@ -233,23 +234,25 @@ function overlay(now, dt) {
   for (const [q, x, y, on] of cons) { const b = [x - 4, y - 11, x + q.w + 4, y + 11]; if (!boxes.some(c => b[0] < c[2] && b[2] > c[0] && b[1] < c[3] && b[3] > c[1])) stamp(q, x, y, (on ? .95 : .62) * vis) }
   for (const [o, f] of fades) {
     f.a += ((live.has(o) ? 1 : 0) - f.a) * (1 - Math.exp(-dt * 9)); if (f.a < .02 && !live.has(o)) { fades.delete(o); continue }
-    f.gap += (f.to - f.gap) * (1 - Math.exp(-dt * 12)); const p = project(o.shown ?? o.dir); if (!p) continue
+    f.gap += (f.to - f.gap) * (1 - Math.exp(-dt * 12)); const p = project2d(o.shown ?? o.dir); if (!p) continue
     const main = o.prio >= 7, below = atmos() && enuOf(o.dir)[2] < 0 ? .66 : 1, al = f.a * below * vis, q = plate(o.name, main ? 17 : 15, main ? 650 : 550, inkFor(o.t, main)), x = f.side > 0 ? p[0] + f.gap : p[0] - f.gap - q.w
     stamp(q, x, p[1], al); f.box = [x - 6, p[1] - 14, x + q.w + 6, p[1] + 14]
     if (S.focus.on > .5 && o.ly) { const d = plate(shortDist(o.ly), 13.5, 500, S.red ? '#c23c2a' : '#d5dbea'); stamp(d, f.side > 0 ? x : x + q.w - d.w, p[1] + 18, al * S.focus.on) }
   }
   cx.globalAlpha = 1
   // reticle: a ring that leans towards whatever you are looking at
-  const tp = best && project(best.shown ?? best.dir), goal = tp && bs < 40 && !S.guide ? tp : [W / 2, H / 2], k = 1 - Math.exp(-dt * 10); ret[0] += (goal[0] - ret[0]) * k; ret[1] += (goal[1] - ret[1]) * k; ret[2] += ((tp ? 24 : 15) - ret[2]) * k
+  const tp = best && project2d(best.shown ?? best.dir), goal = tp && bs < 40 && !S.guide ? tp : [W / 2, H / 2], k = 1 - Math.exp(-dt * 10); ret[0] += (goal[0] - ret[0]) * k; ret[1] += (goal[1] - ret[1]) * k; ret[2] += ((tp ? 24 : 15) - ret[2]) * k
   cx.lineWidth = 1.5; cx.strokeStyle = best ? col(best.t, .95 * vis) : `rgba(244,239,228,${.5 * vis})`
   for (let i = 0; i < 4; i++) { cx.beginPath(); cx.arc(ret[0], ret[1], ret[2], i * TAU / 4 + .32 + TAU / 8, (i + 1) * TAU / 4 - .32 + TAU / 8); cx.stroke() }
+  // a touch answers at once with a ring that closes on what you chose
+  if (S.pulse) { const u = (now - S.pulse.t0) / 420, p = u < 1 && project2d(S.pulse.o.dir); if (!p) S.pulse = null; else { const e = 1 - (1 - u) ** 3; cx.beginPath(); cx.arc(p[0], p[1], 46 - 24 * e, 0, TAU); cx.globalAlpha = (1 - u) * .9; cx.lineWidth = 2; cx.strokeStyle = col(S.pulse.o.t ?? .4, 1); cx.stroke(); cx.globalAlpha = 1 } }
   if (S.guide) drawGuide(now)
 }
 const ret = [0, 0, 15], atmos = () => S.show.horizon && !S.ar
 function drawGuide(now) {
   const o = S.guide, v = apply(V, o.dir), s = Math.acos(clamp(-v[2], -1, 1)) * R2D, a = Math.atan2(v[1], v[0]), x = W / 2, y = H / 2, c = depthColor(o.t)
   if (s < Math.min(5, S.fov * .09)) {
-    if (!o.found) { o.found = now; navigator.vibrate?.([18, 60, 30]); drone.chime(o.t); ui.guide(o.name, 'There it is') }
+    if (!o.found) { o.found = now; haptic('found'); drone.found(o.t); ui.guide(o.name, 'There it is') }
     const k = (now - o.found) / 1100; if (k < 1) { cx.beginPath(); cx.arc(x, y, 24 + k * 70, 0, TAU); cx.strokeStyle = c; cx.globalAlpha = 1 - k; cx.lineWidth = 2; cx.stroke(); cx.globalAlpha = 1 }
     if (now - o.found > 2600) { o.found = 0; S.guide = null; ui.guide(null) }
     return
@@ -264,7 +267,7 @@ function drawGuide(now) {
 function pick(x, y) {
   const lim = limMag(), thr = lerp(-1.5, 6.6, smooth(4, 72, S.fov)); let best = null, bs = 34
   for (const o of C.list) {
-    if (o.type === 'constellation') continue; const e = eligible(o, thr, lim); if (e < -4.5) continue; const p = project(o.shown ?? o.dir); if (!p) continue
+    if (o.type === 'constellation') continue; const e = eligible(o, thr, lim); if (e < -4.5) continue; const p = project2d(o.shown ?? o.dir); if (!p) continue
     const fb = fades.get(o)?.box, lab = fb && x > fb[0] && x < fb[2] && y > fb[1] && y < fb[3], r = lab ? 4 : Math.hypot(p[0] - x, p[1] - y) - Math.min(8, Math.max(0, e)); if (r < bs) { bs = r; best = o }
   }
   if (best) return best
@@ -278,7 +281,7 @@ export const lookOf = o => o.look ?? (o.star !== undefined ? starInfo(o).look : 
 
 // ---------------------------------------------------------------- opening things up close
 export function open(o, opt = {}) {
-  reveal(o)
+  reveal(o); ui.recent(o)
   if (S.mode === 'motion') S.resume = true // go back to following the phone afterwards
   if (o.type === 'constellation') { S.sel = null; flyTo(o, 55); ui.detail(o); return }
   S.guide = null; ui.guide(null); S.sel = o; S.touched = performance.now()
@@ -295,50 +298,129 @@ export function guideTo(o) { reveal(o); S.guide = o; if (S.mode !== 'motion') { 
 function heroFrame(dt, now) {
   const h = S.hero; if (!h) return null
   h.k += (h.want - h.k) * (1 - Math.exp(-dt * (h.want ? 4.2 : 7))); if (!h.want && h.k < .02) { S.hero = null; document.body.classList.remove('deep'); return null }
-  if (!drag.hero) { h.yaw += h.vy * dt; h.vy += ((h.face ? 0 : .05) - h.vy) * (1 - Math.exp(-dt * 1.5)) }
+  if (!drag.hero || drag.pinching) {
+    h.yaw += h.vy * dt; h.vy += ((h.face ? 0 : .05) - h.vy) * (1 - Math.exp(-dt * 1.5)); h.vp ??= 0; h.pitch += h.vp * dt; h.vp *= Math.exp(-dt * 3)
+    if (Math.abs(h.pitch) > 1.3) { h.vp *= Math.exp(-dt * 12); h.pitch += (Math.sign(h.pitch) * 1.3 - h.pitch) * (1 - Math.exp(-dt * 9)) }
+  }
+  if (h.zoomTo !== undefined && !drag.pinching && !drag.thumb) { h.zoom = (h.zoom ?? 1) + (h.zoomTo - (h.zoom ?? 1)) * (1 - Math.exp(-dt * 10)); if (Math.abs(h.zoom - h.zoomTo) < .002) h.zoomTo = undefined }
   document.body.classList.toggle('deep', h.want > 0)
-  const p = project(h.o.dir); if (p) { h.fx = p[0] / W * 2 - 1; h.fy = 1 - p[1] / H * 2 }
+  const p = project2d(h.o.dir); if (p) { h.fx = p[0] / W * 2 - 1; h.fy = 1 - p[1] / H * 2 }
   const land = W > H, sh = ui.sheetHeight() / H, side = Math.min(W * .52, 480) / W
-  h.cx = land ? -side : 0; h.cy = land ? 0 : clamp(sh, .2, .62) + .01; h.size = land ? Math.min(.98, W * (1 - side) / H * 1.06) : Math.min((1 - clamp(sh, .2, .62)) * 1.06, W / H * 1.06)
-  h.time = (now - h.t0) / 1000 + 20
+  h.cx = land ? -side : 0; h.cy = land ? 0 : clamp(sh, 0, .7) + .01; h.size = land ? Math.min(.98, W * (1 - side) / H * 1.06) : Math.min((1 - clamp(sh, 0, .7)) * 1.06, W / H * 1.06)
+  h.size *= h.zoom ?? 1; h.time = (now - h.t0) / 1000 + 20
   return h
 }
 
 // ---------------------------------------------------------------- touch
-const ptr = new Map(), drag = { on: false, hero: false, moved: 0, x: 0, y: 0, d: 0, t: 0 }
-glc.addEventListener('pointerdown', e => {
-  if (!S.ready) return; glc.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]); S.touched = performance.now(); S.sweep = false
-  if (ptr.size === 1) Object.assign(drag, { moved: 0, x: e.clientX, y: e.clientY, t: performance.now(), hero: !!(S.hero && S.hero.want) }); else { const [a, b] = [...ptr.values()]; drag.d = Math.hypot(a[0] - b[0], a[1] - b[1]); drag.moved = 99 }
-})
+// The sky is a thing you hold: the point under your finger stays under it, a moving sky can be caught, and a throw keeps going.
+const ptr = new Map(), drag = { on: false, hero: false, moved: 0, d: 0, grip: null, last: null, speed: new Speed(), turn: new Speed(), pinch: new Speed() }
+const RISE = 230 // how long a tap waits to see whether a second one follows
+const FOV = [Math.log(.25), Math.log(105)], logFov = f => Math.log(clamp(f, .25, 105)), lens = { s: new Spring(0, .38), on: false, x: 0, y: 0, grip: null }
+/** direction (east, north, up) seen at a point on the screen */
+const under = (x, y) => { const k = Math.tan(S.fov * D2R / 2) / (H / 2); return norm(apply(cam, [(x - W / 2) * k, (H / 2 - y) * k, -1])) }
+/** turn the level camera so that direction g appears at x, y */
+function pin(g, x, y) {
+  const k = Math.tan(S.fov * D2R / 2) / (H / 2), r = norm([(x - W / 2) * k, (H / 2 - y) * k, -1]), n = Math.hypot(r[1], r[2])
+  const alt = Math.asin(clamp(g[2] / n, -1, 1)) - Math.atan2(r[1], -r[2]); S.alt = clamp(alt * R2D, -89.5, 89.5)
+  const h = S.alt * D2R; S.az = mod((Math.atan2(g[0], g[1]) - Math.atan2(r[0], -r[2] * Math.cos(h) - r[1] * Math.sin(h))) * R2D, 360)
+}
+const level = () => S.mode !== 'motion' && !S.follow && !S.fly
+/** ease the zoom towards a field of view, keeping whatever is at x, y where it is */
+export function zoomTo(f, x = W / 2, y = H / 2, v = 0) {
+  S.fly = null; if (!lens.on) { lens.s.set(Math.log(S.fov)); lens.on = true } S.vel = [0, 0]
+  lens.x = x; lens.y = y; lens.grip = level() ? under(x, y) : null; lens.s.go(logFov(f), v || undefined)
+}
+function lensFrame(dt) {
+  if (S.fly || drag.pinching || drag.thumb) { lens.on = false; return } if (!lens.on) return
+  S.fov = Math.exp(lens.s.step(dt)); if (lens.grip && level() && !drag.on) pin(lens.grip, lens.x, lens.y); if (lens.s.rest(.0008)) { S.fov = Math.exp(lens.s.x); lens.on = false }
+}
+/** while fingers are down the zoom may be pushed a little past its ends; it springs back on release */
+const pushFov = l => { S.fov = Math.exp(give(l, FOV[0], FOV[1], .2)) }
+const settleFov = v => zoomTo(Math.exp(clamp(Math.log(S.fov) + project(v, .99), ...FOV)), drag.mx, drag.my, clamp(v, -6, 6))
+const mid = () => { const a = [...ptr.values()]; return [(a[0][0] + a[1][0]) / 2, (a[0][1] + a[1][1]) / 2, Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1])] }
+const grip = (x, y) => { drag.grip = under(x, y) }
+const heroZoom = z => { const h = S.hero; if (h) h.zoom = give(z, 1, 2.6, .6) }
+
+let tapT = 0, tap1 = null
+/** a finger on the sky, or one handed over by a control it only brushed */
+export function touchSky(e) {
+  if (!S.ready) return; glc.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]); S.sweep = false; const now = e.timeStamp, hero = !!(S.hero && S.hero.want)
+  if (ptr.size === 1) {
+    // catch the sky if it is moving; that touch is a stop, not a tap
+    const caught = !hero && (Math.hypot(...S.vel) > S.fov * .06 || (S.fly && !S.sel) || lens.on); S.vel = [0, 0]; lens.on = false; if (S.fly && !S.sel) { S.fly = null; syncFree(); S.follow = null }
+    const twice = tap1 && now - tap1.t < 320 && Math.hypot(e.clientX - tap1.x, e.clientY - tap1.y) < 44
+    if (twice) { clearTimeout(tapT); tapT = 0 }
+    Object.assign(drag, { moved: 0, x0: e.clientX, y0: e.clientY, mx: e.clientX, my: e.clientY, hero, caught: caught && !twice, thumb: twice ? { y: e.clientY, l: Math.log(S.fov), z: S.hero?.zoom ?? 1, live: false } : null }); tap1 = null; drag.speed.clear().add(e.clientX, e.clientY, now); drag.turn.clear(); drag.pinch.clear()
+    if (drag.thumb && !hero && level()) grip(e.clientX, e.clientY)
+  } else if (ptr.size === 2) { const [x, y, d] = mid(); Object.assign(drag, { d, l: Math.log(S.fov), z: S.hero?.zoom ?? 1, mx: x, my: y, pinching: true, moved: 99, thumb: null }); drag.pinch.clear(); if (!hero) { S.fly = null; if (level()) grip(x, y) } }
+}
+glc.addEventListener('pointerdown', touchSky)
 glc.addEventListener('pointermove', e => {
   if (!ptr.has(e.pointerId)) { hover(e); return }
-  const p = ptr.get(e.pointerId), dx = e.clientX - p[0], dy = e.clientY - p[1]; ptr.set(e.pointerId, [e.clientX, e.clientY]); S.touched = performance.now()
-  if (ptr.size === 2) { const [a, b] = [...ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (!drag.hero && drag.d) { S.fly = null; setFov(S.fov * drag.d / d) } drag.d = d; return }
-  drag.moved += Math.abs(dx) + Math.abs(dy); if (drag.moved < 7) return
-  if (drag.hero) { const h = S.hero; if (h) { h.yaw -= dx * .008; h.pitch = clamp(h.pitch - dy * .006, -1.3, 1.3); h.vy = -dx * .3; h.face = 0 } return }
+  const p = ptr.get(e.pointerId), x = e.clientX, y = e.clientY, dx = x - p[0], dy = y - p[1]; ptr.set(e.pointerId, [x, y])
+  if (drag.pinching) {
+    if (ptr.size < 2) return; const [mx, my, d] = mid(), g = Math.log(drag.d / Math.max(d, 8)); drag.mx = mx; drag.my = my
+    if (drag.hero) return heroZoom(drag.z * Math.exp(-g)); const l = drag.l + g; pushFov(l); drag.pinch.add(l, 0, e.timeStamp); if (level()) pin(drag.grip, mx, my); return
+  }
+  drag.moved += Math.abs(dx) + Math.abs(dy)
+  if (drag.thumb) { // tap, tap and hold, then slide: down to come closer, up to pull back
+    if (!drag.thumb.live && Math.abs(y - drag.y0) < 6) return; if (!drag.thumb.live) { drag.thumb.live = true; drag.thumb.y = y; haptic('tick') }
+    const g = (drag.thumb.y - y) / Math.min(H, 700) * 4.2; if (drag.hero) return heroZoom(drag.thumb.z * Math.exp(-g * .5)); const l = drag.thumb.l + g; pushFov(l); drag.pinch.add(l, 0, e.timeStamp); if (level()) pin(drag.grip, drag.x0, drag.y0); return
+  }
+  if (drag.moved < 7) return; drag.speed.add(x, y, e.timeStamp)
+  if (drag.hero) { const h = S.hero; if (h) { h.yaw -= dx * .008; h.pitch = give(h.pitch - dy * .006, -1.3, 1.3, .4); h.vy = h.vp = 0; h.face = 0 } return }
   if (S.mode === 'motion') { if (S.aligning) { motion.user -= dx * S.fov / H; return } if (drag.moved < 34) return; freeLook(); toast('Exploring by touch.', { label: 'Follow phone', fn: () => followPhone() }) }
-  S.fly = null; S.follow = null; drag.on = true
-  const k = S.fov / H, c = Math.max(.18, Math.cos(S.alt * D2R)); S.az = mod(S.az - dx * k / c, 360); S.alt = clamp(S.alt + dy * k, -89.5, 89.5)
-  const dtm = Math.max(8, performance.now() - drag.t) / 1000; drag.t = performance.now(); S.vel = [lerp(S.vel[0], -dx * k / c / dtm, .4), lerp(S.vel[1], dy * k / dtm, .4)]
+  if (!drag.on) { S.fly = S.follow = null; drag.on = true; grip(p[0], p[1]); glc.style.cursor = 'grabbing' }
+  pin(drag.grip, x, y); const t = drag.turn, u = t.az === undefined || !t.s.length ? S.az : t.az + angDiff(S.az, t.az); t.az = u; t.add(u, S.alt, e.timeStamp)
 })
 const up = e => {
-  if (!ptr.delete(e.pointerId)) return; if (ptr.size) { drag.d = 0; return }
-  if (drag.on && performance.now() - drag.t > 90) S.vel = [0, 0]
-  drag.on = false; const tap = drag.moved < 7 && e.type === 'pointerup'
-  if (tap && drag.hero) { ui.closeSheet(); drag.hero = false; return } drag.hero = false
-  if (!tap) return
-  if (ui.isOpen()) { ui.closeSheet(); return }
-  const o = pick(e.clientX, e.clientY); if (o) open(o); else { S.quiet = !S.quiet; document.body.classList.toggle('quiet', S.quiet); if (S.quiet && !store.get('quietTold', false)) { store.set('quietTold', true); toast('Controls hidden. Tap the sky to bring them back.') } }
+  if (!ptr.delete(e.pointerId)) return; const real = e.type === 'pointerup'
+  if (drag.pinching) { // one finger left: carry on panning from where it is
+    if (ptr.size >= 2) return; const v = drag.pinch.get(e.timeStamp)[0]; drag.pinching = false
+    if (drag.hero) return easeHero(); settleFov(v); if (ptr.size) { const [x, y] = [...ptr.values()][0]; drag.speed.clear(); if (level() || drag.on) { lens.on = false; S.fov = clamp(S.fov, .25, 105); grip(x, y); drag.on = true; drag.turn.clear() } } return
+  }
+  if (ptr.size) return
+  if (drag.thumb) { const t = drag.thumb; drag.thumb = null; if (t.live) return drag.hero ? easeHero() : settleFov(drag.pinch.get(e.timeStamp)[0]); if (real) twoTaps(e.clientX, e.clientY, drag.hero); drag.hero = false; return }
+  if (drag.on) { drag.on = false; glc.style.cursor = ''; const v = drag.turn.get(e.timeStamp), top = S.fov * 5; S.vel = [clamp(v[0], -top, top), clamp(v[1], -top, top)]; S.az = mod(S.az, 360); return }
+  if (drag.hero && drag.moved >= 7) { const h = S.hero, v = drag.speed.get(e.timeStamp); if (h) { h.vy = clamp(-v[0] * .008, -14, 14); h.vp = clamp(-v[1] * .006, -9, 9) } drag.hero = false; return }
+  if (drag.moved >= 7 || !real || drag.caught) { drag.hero = false; return }
+  // answer the touch at once, then give a second tap a moment to arrive before acting on the first
+  const x = e.clientX, y = e.clientY, hero = drag.hero; drag.hero = false; if (!hero && ui.isOpen()) return ui.closeSheet()
+  const o = hero ? null : pick(x, y)
+  if (o) { S.pulse = { o, t0: performance.now() }; haptic('press'); drone.tap(o.t) }
+  tap1 = { x, y, t: e.timeStamp }; clearTimeout(tapT); tapT = setTimeout(() => { tapT = 0; tap1 = null; oneTap(o, hero) }, RISE)
 }
+function oneTap(o, hero) {
+  if (hero || ui.isOpen()) return ui.closeSheet(); if (o) return ui.start(null, o)
+  S.quiet = !S.quiet; document.body.classList.toggle('quiet', S.quiet); if (S.quiet && !store.get('quietTold', false)) { store.set('quietTold', true); toast('Controls hidden. Tap the sky to bring them back.') }
+}
+/** two quick taps step in on that spot, or back out when already close */
+function twoTaps(x, y, hero) {
+  haptic('tick'); if (hero) { const h = S.hero; if (h) h.zoomTo = (h.zoom ?? 1) > 1.4 ? 1 : 2; return }
+  if (S.fov < 9) zoomTo(68, x, y); else zoomTo(S.fov / 2.4, x, y)
+}
+const easeHero = () => { const h = S.hero; if (h) h.zoomTo = clamp(h.zoom ?? 1, 1, 2.6); drag.hero = false }
 glc.addEventListener('pointerup', up); glc.addEventListener('pointercancel', up)
-glc.addEventListener('wheel', e => { e.preventDefault(); if (S.hero || !S.ready) return; S.fly = null; setFov(S.fov * Math.exp(e.deltaY * .0012)); S.touched = performance.now() }, { passive: false })
-const hover = e => { if (e.pointerType === 'mouse') glc.style.cursor = S.hero ? 'grab' : 'default' }
+glc.addEventListener('wheel', e => {
+  e.preventDefault(); if (!S.ready) return; S.touched = performance.now(); const g = clamp(e.deltaY * (e.deltaMode ? 24 : 1), -240, 240) * (e.ctrlKey ? .008 : .0016)
+  if (S.hero?.want) { S.hero.zoomTo = clamp((S.hero.zoomTo ?? S.hero.zoom ?? 1) * Math.exp(-g), 1, 2.6); return }
+  zoomTo(Math.exp((lens.on ? lens.s.to : Math.log(S.fov)) + g), e.clientX, e.clientY)
+}, { passive: false })
+const hover = e => { if (e.pointerType === 'mouse') glc.style.cursor = S.hero ? 'grab' : '' }
+// any touch, on the sky or on a control, wakes the controls
+for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, () => { S.touched = performance.now(); document.body.classList.remove('resting') }, { capture: true, passive: true })
+const nudge = (x, y) => { freeLook(); S.follow = S.fly = null; const k = S.fov * 1.1; S.vel = [clamp(S.vel[0] + x * k, -k * 2.4, k * 2.4), clamp(S.vel[1] + y * k, -k * 2.4, k * 2.4)] }
 addEventListener('keydown', e => {
-  if (!S.ready || e.ctrlKey || e.metaKey || e.altKey) return; const k = S.fov * .06
-  if (e.key === 'Escape') ui.closeSheet(); else if (ui.isOpen() || e.target.closest?.('#rail,input')) return
-  else if (e.key === 'ArrowLeft') { freeLook(); S.follow = null; S.az -= k } else if (e.key === 'ArrowRight') { freeLook(); S.follow = null; S.az += k } else if (e.key === 'ArrowUp') { freeLook(); S.follow = null; S.alt = Math.min(89, S.alt + k) } else if (e.key === 'ArrowDown') { freeLook(); S.follow = null; S.alt = Math.max(-89, S.alt - k) }
-  else if (e.key === '+' || e.key === '=') setFov(S.fov * .85); else if (e.key === '-') setFov(S.fov / .85); else if (e.key === '/') { e.preventDefault(); ui.panel('search') }
+  if (!S.ready || e.ctrlKey || e.metaKey || e.altKey) return; const z = lens.on ? Math.exp(lens.s.to) : S.fov
+  if (e.key === 'Escape') ui.closeSheet(); else if (ui.isOpen() && !e.target.closest?.('input,#ribbon') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) ui.swipe(e.key === 'ArrowRight' ? 1 : -1); else if (ui.isOpen() || e.target.closest?.('#rail,input,#where')) return
+  else if (e.key === 'ArrowLeft') nudge(-1, 0); else if (e.key === 'ArrowRight') nudge(1, 0); else if (e.key === 'ArrowUp') nudge(0, 1); else if (e.key === 'ArrowDown') nudge(0, -1)
+  else if (e.key === '+' || e.key === '=') zoomTo(z / 1.35); else if (e.key === '-') zoomTo(z * 1.35); else if (e.key === '0') zoomTo(68); else if (e.key === '/') { e.preventDefault(); ui.panel('search') }
 })
+
+// ---------------------------------------------------------------- sliding through time
+/** push the sky through time by hand; v is milliseconds of sky per second, and it coasts to a stop like anything thrown */
+export function pushTime(ms) { S.glide = null; S.coast = 0; setTime(S.t + ms); S.rate = 0 }
+export function throwTime(v) { S.coast = calm ? 0 : clamp(v, -4e8, 4e8) }
 
 // ---------------------------------------------------------------- frame loop
 function resize() {
@@ -357,7 +439,8 @@ function tick(now) {
   }
   if (S.glide) { const g = S.glide, k = clamp((now - g.t0) / g.ms); S.t = lerp(g.a, g.live ? Date.now() : g.b, smooth(0, 1, k)); minorAt = 0; if (k >= 1) { S.glide = null; setTime(g.live ? Date.now() : g.b, g.live); if (!g.live) S.rate = 0 } }
   else if (S.live) S.t = Date.now(); else S.t += dt * 1000 * S.rate
-  updateSolar(now); updateCamera(dt, now); updateFocus(dt)
+  if (S.coast) { S.t += S.coast * dt; S.coast *= Math.exp(-dt * 3.2); if (Math.abs(S.coast) < 12e4) { S.coast = 0; if (Math.abs(S.t - Date.now()) < 6e5) glideTo(Date.now(), true) } }
+  updateSolar(now); lensFrame(dt); updateCamera(dt, now); updateFocus(dt)
   c2w = matmul(transpose(frame.toENU), cam); V = transpose(c2w)
   if (S.focus.on > .02 && Math.abs(S.t - (buildOrbits.at ?? 0)) > 864e5) buildOrbits()
   const hero = heroFrame(dt, now), fwd = viewENU(), f = S.focus
@@ -366,7 +449,9 @@ function tick(now) {
     c2w, enu: frame.toENU, fov: S.fov * D2R, time: now / 1000 % 3600, sunENU: apply(frame.toENU, ss.sun.dir), focus: f, shift: calm ? [0, 0, 0] : mul(fw, -S.warp * pc * .9), lim: limMag() + f.on * .8,
     dpr: sky.h / H, bodies: S.show.planets === false ? [] : bodies(), show: S.only ? { ...S.show, deep: true, minor: false, milky: S.show.milky && S.only.lim > 5.4 } : S.show, dim: S.only?.kind === 'eye' ? .45 : undefined, con: activeCon, orbits: f.on * smooth(.34, .2, f.t), hero, ar: S.ar, red: S.red, lookDown: look, fast: S.ready
   })
-  overlay(now, dt); ui.frame(now, dt)
+  overlay(now, dt); ui.frame(now, dt, clamp(raw, .001, .4))
+  // holding the phone up and just looking: let the controls step back
+  if (S.mode === 'motion' && S.ready && !ui.isOpen() && !S.guide && now - S.touched > 8000) document.body.classList.add('resting')
   if (shot) { const s = shot; shot = null; s() }
 }
 let shot = null
@@ -448,7 +533,7 @@ async function main() {
   const mob = Motion.supported(); go.disabled = false; go.firstElementChild.textContent = mob ? 'Look up' : 'Start exploring'; $('#go-touch').hidden = !mob; if (!mob) $('#intro-fine').textContent = 'Best on a phone. Astra asks for your location so the sky matches yours. Your exact place never leaves this device.'
   go.onclick = () => begin(mob); $('#go-touch').onclick = () => begin(false)
   const q = new URLSearchParams(location.search).get('o'); if (q && C.byId.has(q)) { go.onclick = () => { begin(false); setTimeout(() => open(C.byId.get(q)), 1200) } }
-  window.astra = { S, C, sky, open, flyTo, focusDepth, setTime, setLocation, begin, ui, altAz, motion, ephem }
+  window.astra = { S, C, sky, drone, open, flyTo, focusDepth, setTime, setLocation, begin, ui, altAz, motion, ephem }
 }
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js')
 main()

@@ -1,9 +1,11 @@
 import * as A from './app.js'
 import * as E from './astro/ephem.js'
 import { panel, looks } from './tonight.js'
-import { S, store } from './state.js'
+import { S, store, calm } from './state.js'
 import { abroad, clock as at, fromWall, nextHour, nextMidnight, offset, say, wall } from './clock.js'
 import { I } from './icons.js'
+import { Sheet } from './sheet.js'
+import { Speed, haptic, buzz, canBuzz, stepper } from './feel.js'
 import { TYPES, CATEGORIES } from './catalog.js'
 import { layerOf, lyAt, railT, depthColor, dist, shortDist, km, lightLeft, num } from './depth.js'
 import { LANDMARKS, slot, toDepth, toSlider } from './rail.js'
@@ -31,16 +33,18 @@ export const typos = (a, b) => {
   return q[b.length]
 }
 
+const MSPX = 9e4 // one pixel of the time strip is a minute and a half
 const far = o => o.ly && o.lyKnown !== false ? shortDist(o.ly) : 'distance unknown'
 export class UI {
   constructor(C) {
     this.C = C; this.sheet = $('#sheet'); this.body = this.sheet.querySelector('.body'); this.jobs = []; this.pics = new Map(); this.kind = ''; this.cat = ''; this.q = ''
-    C.list.forEach(o => { o.key = plain([o.name, ...(o.alt ?? []), ...(o.alt ?? []).concat(o.name).map(spell), ALSO[o.id] ?? '', o.cons !== undefined ? SHAPE[o.name] ?? '' : ''].filter(Boolean).join(' ').replace(/\b(NGC|IC|M) (\d+)/g, '$1 $2 $1$2')) })
+    const bayer = o => { const r = o.star !== undefined && !o.alt?.length && C.named.get(o.star), g = r && C.cons[C.stars.con[o.star]]?.gen; return g && (r[2] || r[3]) ? [`${r[2] || r[3]} ${g}`] : [] }
+    C.list.forEach(o => { const also = [...(o.alt ?? []), ...bayer(o)]; o.key = plain([o.name, ...also, ...also.concat(o.name).map(spell), ALSO[o.id] ?? '', o.cons !== undefined ? SHAPE[o.name] ?? '' : ''].filter(Boolean).join(' ').replace(/\b(NGC|IC|M) (\d+)/g, '$1 $2 $1$2')) })
     const lab = { search: 'Search', tonight: 'See now', journeys: 'Journeys', view: 'View' }
     document.querySelectorAll('#dock [data-p]').forEach(b => { b.innerHTML = `${I[b.dataset.p]}<span>${lab[b.dataset.p]}</span>`; b.onclick = () => this.panel(b.dataset.p) })
     $('#where').prepend(el('span', 'ic', I.time)); $('#where').onclick = () => this.panel('time'); $('#now').onclick = () => A.glideTo(Date.now(), true)
     $('#btn-cam').innerHTML = I.cam; $('#btn-cam').hidden = !navigator.mediaDevices?.getUserMedia || !touch(); $('#btn-cam').onclick = () => this.camera()
-    $('#chip').onclick = () => S.near && A.open(S.near); $('#guide button').onclick = () => { const f = this.bannerFn; this.bannerFn = null; S.guide = null; this.guide(null); f?.() }
+    this.initChip(); $('#guide button').onclick = () => { const f = this.bannerFn; this.bannerFn = null; S.guide = null; this.guide(null); f?.() }
     $('#x').innerHTML = I.close; $('#x').onclick = () => this.closeSheet()
     $('#motion').hidden = !touch(); $('#dock').classList.toggle('four', !touch()); $('#motion').onclick = () => S.mode === 'motion' ? A.freeLook() : A.followPhone(); this.motion()
     this.initRail(); this.initSheet(); addEventListener('popstate', () => {
@@ -89,11 +93,12 @@ export class UI {
     const seen = store.get('hints', []), f0 = S.fov, d0 = S.focus.to, all = [
       ['tap', () => !$('#chip').hidden, 'Tap the name to see it up close', 'below', () => $('#chip').hidden],
       ['marks', () => seen.includes('tap'), 'Touch a picture to travel there', 'beside', () => S.focus.to !== d0],
-      ['zoom', () => seen.includes('marks') && touch(), 'Pinch to zoom in', 'below', () => Math.abs(S.fov - f0) > 4]]
+      ['zoom', () => seen.includes('marks') && touch(), 'Pinch to zoom, or tap twice, hold and slide with one thumb', 'below', () => Math.abs(S.fov - f0) > 4]]
     const n = all.find(x => !seen.includes(x[0]) && x[1]()); if (!n) return
     store.set('hints', [...seen, n[0]]); h.textContent = n[2]; h.className = `on ${n[3]}`; this.hOn = { at: now, done: n[4] }
   }
-  frame(now) {
+  frame(now, dt, real = dt) {
+    this.sh.step(real); if (this.kind === 'time' && (S.coast || S.glide || S.rate > 60)) this.drawTime()
     if (now - (this.at ?? 0) > 180) {
       this.at = now; const v = A.viewENU(), az = (Math.atan2(v[0], v[1]) * 180 / Math.PI + 360) % 360, al = Math.round(Math.asin(clamp(v[2], -1, 1)) * 180 / Math.PI)
       $('#heading b').textContent = cap(wind(az)); $('#heading span').textContent = al < -2 ? 'below horizon' : `${Math.max(0, al)}° up`
@@ -120,14 +125,23 @@ export class UI {
     const at = e => { const b = track.getBoundingClientRect(); return [clamp((b.bottom - e.clientY) / b.height), b.height] }
     const move = (e, tap) => { // a touch lands on the nearest landmark; a drag runs free between them, with a light pull near each
       const [u, h] = at(e), n = this.marks.length, i = clamp(Math.floor(u * n), 0, n - 1), hold = tap || Math.abs(u - slot(i, n)) * h < Math.min(8, h / n * .3)
-      const m = hold ? this.marks[i] : null; if (m && m !== this.mark) navigator.vibrate?.(6); A.focusDepth(m ? m.o.t : toDepth(this.depths(), u)); this.readout(true)
+      const m = hold ? this.marks[i] : null; if (m && m !== this.mark) { haptic('tick'); A.drone.tick(m.o.t) } A.focusDepth(m ? m.o.t : toDepth(this.depths(), u)); this.readout(true)
     }
-    const up = e => { if (!down) return; const d = down; down = null; r.classList.remove('drag'); if (e.type === 'pointerup' && d.m && !d.moved) this.goMark(d.m); else this.linger() }
+    // Nothing happens for a blink after a touch: a sideways sweep that merely began on the line belongs to the sky.
+    const start = e => { const d = down; if (!d || d.live) return; d.live = true; clearTimeout(d.t); S.sweep = false; r.classList.add('drag'); this.railOpen(true); if (!d.m) move(e, true) }
+    const sky = e => {
+      const d = down; down = null; clearTimeout(d.t); r.classList.remove('drag'); if (d.live) { this.railOpen(d.open); if (!d.open) this.readout(false); A.focusDepth(d.to, !!d.want); S.focus.to = d.to }
+      if (this.railEl.classList.contains('open')) this.linger(); A.touchSky(e)
+    }
+    const up = e => { if (!down) return; if (e.type === 'pointerup') start(e); const d = down; down = null; clearTimeout(d.t); r.classList.remove('drag'); if (e.type === 'pointerup' && d.m && !d.moved) this.goMark(d.m); else this.linger() }
     r.onpointerdown = e => {
-      S.sweep = false; clearTimeout(this.rt); r.setPointerCapture(e.pointerId); const b = r.classList.contains('open') && e.target.closest('.mk b')
-      down = { y: e.clientY, moved: false, m: b ? this.marks.find(m => m.el === b.parentNode) : null }; r.classList.add('drag'); this.railOpen(true); if (!down.m) move(e, true)
+      clearTimeout(this.rt); r.setPointerCapture(e.pointerId); const b = r.classList.contains('open') && e.target.closest('.mk b'), f = S.focus
+      const d = down = { x: e.clientX, y: e.clientY, at: e.timeStamp, moved: false, live: false, open: r.classList.contains('open'), to: f.to, want: f.want, m: b ? this.marks.find(m => m.el === b.parentNode) : null }; d.t = setTimeout(() => down === d && start(e), 90)
     }
-    r.onpointermove = e => { if (!down) return; if (!down.moved && Math.abs(e.clientY - down.y) < 5) return; down.moved = true; move(e) }
+    r.onpointermove = e => {
+      const d = down; if (!d) return; const dx = Math.abs(e.clientX - d.x), dy = Math.abs(e.clientY - d.y)
+      if (!d.moved && dx > 9 && dx > dy * 1.5 && e.timeStamp - d.at < 400) return sky(e); if (!d.moved && dy < 5) return; start(e); d.moved = true; move(e)
+    }
     r.onpointerup = r.onpointercancel = up
     r.onkeydown = e => {
       if (e.key === 'Escape') { this.railOpen(false); this.readout(false); return A.focusDepth(S.focus.to, false) }
@@ -178,32 +192,63 @@ export class UI {
 
   // ------------------------------------------------------------ sheet mechanics
   initSheet() {
-    const s = this.sheet, g = s.querySelector('.grab'), side = () => innerWidth > innerHeight; let y0 = 0, dy = 0, on = false, t0 = 0
-    const start = y => { on = true; y0 = y; dy = 0; t0 = performance.now(); s.style.transition = 'none' }
-    const move = y => { if (!on) return; dy = y - y0; s.style.transform = side() ? '' : `translateY(${dy > 0 ? dy : dy * .12}px)` }
-    const end = tap => { if (!on) return; on = false; s.style.transition = ''; s.style.transform = ''; const v = dy / Math.max(1, performance.now() - t0), det = this.kind === 'detail'
-      if (dy > 110 || (v > .55 && dy > 24)) { if (det && s.classList.contains('tall') && dy < 260 && v < 1.2) s.classList.remove('tall'); else this.closeSheet() } else if (det && dy < -30) s.classList.add('tall'); else if (tap && Math.abs(dy) < 5) { if (det) s.classList.toggle('tall'); else this.closeSheet() } }
-    g.onpointerdown = e => { g.setPointerCapture(e.pointerId); start(e.clientY) }; g.onpointermove = e => move(e.clientY); g.onpointerup = () => end(true); g.onpointercancel = () => end(false); g.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') this.closeSheet() }
-    this.body.addEventListener('scroll', () => s.classList.toggle('scrolled', this.body.scrollTop > 4), { passive: true })
-    // the content drags the sheet too: down from its top edge to dismiss, up to open a short sheet fully
-    const b = this.body; let a = null
-    b.addEventListener('touchstart', e => { a = e.touches.length === 1 && !e.target.closest('#ribbon,input,.cats') ? [e.touches[0].clientX, e.touches[0].clientY, b.scrollTop] : null }, { passive: true })
-    b.addEventListener('touchmove', e => { if (!a || side()) return; const y = e.touches[0].clientY, ddx = Math.abs(e.touches[0].clientX - a[0]), ddy = y - a[1]
-      if (!on) { if (Math.abs(ddy) < 7 || ddx > Math.abs(ddy)) return; if ((ddy > 0 && b.scrollTop <= 0 && a[2] <= 0) || (ddy < 0 && this.kind === 'detail' && !s.classList.contains('tall'))) start(y); else { a = null; return } }
-      if (e.cancelable) e.preventDefault(); move(y) }, { passive: false })
-    b.addEventListener('touchend', () => end(false)); b.addEventListener('touchcancel', () => end(false))
+    this.sh = new Sheet(this.sheet, { closed: v => this.closeSheet(false, v), canSwipe: d => this.canSwipe(d), swipe: d => this.swipe(d) })
+    // every control gives way under the finger (iPhones only do so when something listens) and answers when it lets go
+    document.addEventListener('touchstart', () => {}, { passive: true })
+    document.addEventListener('click', e => { const b = e.target.closest?.('button,summary,a'); if (b && !b.disabled) haptic(b.matches('.primary,#motion,.jour') ? 'press' : 'tick') }, { capture: true })
+  }
+  // ------------------------------------------------------------ moving between things
+  /** Neighbours of what is open: the next stop of a journey, or the rest of the list it was picked from. */
+  canSwipe(d) { if (this.kind !== 'detail') return false; const J = S.journey, k = this.deck; return J ? !!J.j.stops[J.i + d] : !!k?.list[k.i + d] }
+  swipe(d) {
+    if (!this.canSwipe(d)) return; const J = S.journey, k = this.deck; this.keepDeck = true
+    if (J) this.step(J.j, J.i + d); else { k.i += d; const o = k.list[k.i]; A.open(o, { ms: 1500 }); A.drone.tap(o.t) } this.keepDeck = false
+  }
+  /** Open something from a list or a picture: its small picture grows into the real thing. */
+  start(from, o) {
+    const c = from?.matches?.('canvas') ? from : from?.querySelector('canvas'), pics = from?.matches?.('.row,.orb') ? [...from.parentNode.children].filter(x => x.o) : []
+    const deck = pics.length > 1 ? { list: pics.map(x => x.o), i: pics.indexOf(from), back: this.kind === 'search' || this.kind === 'tonight' ? { kind: this.kind, y: this.body.scrollTop } : null } : null
+    if (c && c.width > 1 && !calm) this.lift(c, o); this.deck = deck; this.keepDeck = true; A.open(o); this.keepDeck = false
+  }
+  lift(c, o) {
+    const b = c.getBoundingClientRect(), side = innerWidth > innerHeight, w = side ? innerWidth - Math.min(innerWidth * .52, 480) : innerWidth, h = side ? innerHeight : innerHeight - Math.max(innerHeight * .54, 392), n = Math.min(w, h) * (o.type === 'constellation' ? .2 : .95), f = el('canvas', 'lift')
+    f.width = c.width; f.height = c.height; f.getContext('2d').drawImage(c, 0, 0); f.style.cssText = `left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px`; document.body.append(f)
+    const to = `translate(${w / 2 - b.left - b.width / 2}px,${h / 2 - b.top - b.height / 2}px) scale(${n / b.width})`
+    f.animate([{ transform: 'none', opacity: 1 }, { opacity: .85, offset: .55 }, { transform: to, opacity: 0 }], { duration: 620, easing: 'cubic-bezier(.3,.7,.15,1)', fill: 'forwards' }).finished.catch(() => {}).then(() => f.remove())
+  }
+  /** back to the list, where you left it */
+  goBack() { const b = this.deck?.back; if (!b) return; A.close(); this[b.kind](); this.body.scrollTop = b.y }
+  /** the light patch in a row of choices slides to the one you picked */
+  seat(g, key) {
+    const b = g.querySelector('[aria-pressed=true]'), old = key && this.seats?.[key]; if (!b) { g.style.setProperty('--w', '0px'); return } const put = p => { g.style.setProperty('--x', `${p[0]}px`); g.style.setProperty('--w', `${p[1]}px`) }, now = [b.offsetLeft, b.offsetWidth]
+    if (old && old[0] !== now[0]) { put(old); void g.offsetWidth } put(now); if (key) (this.seats ??= {})[key] = now
+  }
+  // ------------------------------------------------------------ yours: saved and recent
+  recent(o) { if (!o.id || !this.C.byId.get(o.id)) return; store.set('recent', [o.id, ...store.get('recent', []).filter(i => i !== o.id)].slice(0, 12)) }
+  saved(o) { return store.get('saved', []).includes(o.id) }
+  save(o) { const s = store.get('saved', []), on = !s.includes(o.id); store.set('saved', on ? [o.id, ...s] : s.filter(i => i !== o.id)); return on }
+  /** something worth meeting that you have not opened lately, above the horizon if there is one */
+  surprise() {
+    const seen = new Set(store.get('recent', [])), L = this.C.list.filter(o => o.text && o.type !== 'constellation' && o.type !== 'sun' && !seen.has(o.id)), up = L.filter(o => A.altAz(o.dir).alt > 10), from = up.length > 5 ? up : L; return from[Math.floor(Math.random() * from.length)]
+  }
+  initChip() {
+    const c = $('#chip'); let y0 = null; const go = () => { if (S.near) { this.start(c.classList.contains('pic') ? c.children[0] : null, S.near); A.drone.tap(S.near.t) } }
+    c.onclick = go; c.onpointerdown = e => { y0 = e.clientY } // a flick upwards opens it as well
+    c.onpointermove = e => { if (y0 === null || e.pointerType === 'mouse') return; const d = Math.min(0, e.clientY - y0); c.style.translate = `0 ${d * .5}px`; if (d < -34) { y0 = null; c.style.translate = ''; haptic('press'); go() } }
+    c.onpointerup = c.onpointercancel = c.onpointerleave = () => { y0 = null; c.style.translate = '' }
   }
   isOpen() { return !!this.kind }
-  sheetHeight() { return this.kind ? this.sheet.offsetHeight : 0 }
+  sheetHeight() { return this.sh.visible() }
   show(kind, node, cls = '') {
-    this.kind = kind; this.body.replaceChildren(node); this.body.scrollTop = 0; this.sheet.className = `open ${cls}`; this.sheet.inert = false; this.sheet.setAttribute('aria-hidden', 'false'); this.sheet.setAttribute('aria-label', { search: 'Search', tonight: 'See now', journeys: 'Journeys', view: 'View', time: 'Time', place: 'Your place' }[kind] ?? S.sel?.name ?? 'Details')
+    const was = this.kind, before = this.sh.visible(), full = was === 'detail' && kind === 'detail' && this.sh.level === 'full'; this.kind = kind; this.body.replaceChildren(node); this.body.scrollTop = 0; this.sheet.className = `open ${cls}`; this.sheet.inert = false; this.sheet.setAttribute('aria-hidden', 'false'); this.sheet.setAttribute('aria-label', { search: 'Search', tonight: 'See now', journeys: 'Journeys', view: 'View', time: 'Time', place: 'Your place' }[kind] ?? S.sel?.name ?? 'Details')
+    this.sh.open(was ? before : undefined, full)
     if (!this.sheet.contains(document.activeElement)) { const a = document.activeElement; if (a !== document.body) this.opener = a; this.sheet.focus({ preventScroll: true }) }
     $('#chip').hidden = true; this.bannerFn = null; $('#guide').hidden = true; if (S.guide) S.guide = null; document.body.classList.add('sheeted')
     this.push()
     if (!(kind === 'detail')) { document.body.classList.remove('quiet'); S.quiet = false }
   }
-  closeSheet(fromPop) {
-    if (!this.kind) return; const was = this.kind; this.kind = ''; this.sheet.classList.remove('open', 'tall', 'scrolled'); document.body.classList.remove('sheeted'); this.sheet.inert = true; this.sheet.setAttribute('aria-hidden', 'true'); S.aligning = false; S.near = null; document.activeElement?.blur?.(); if (this.opener?.isConnected) this.opener.focus({ preventScroll: true }); this.opener = null
+  closeSheet(fromPop, v) {
+    if (!this.kind) return; const was = this.kind; this.kind = ''; this.sh.close(v); this.sheet.classList.remove('open', 'scrolled'); document.body.classList.remove('sheeted'); this.sheet.inert = true; this.sheet.setAttribute('aria-hidden', 'true'); S.aligning = false; S.near = null; document.activeElement?.blur?.(); if (this.opener?.isConnected) this.opener.focus({ preventScroll: true }); this.opener = null
     if (was === 'detail') A.close(); if (this.pushed && !fromPop) { this.pushed = false; this.leaving = true; history.back() }
   }
   panel(p) { if (this.kind === p) return this.closeSheet(); this[p]() }
@@ -213,15 +258,19 @@ export class UI {
     const r = el('button', 'row'), a = o.type === 'constellation' ? null : A.altAz(o.dir), pic = this.pics.get(o.id); let c
     if (o.type === 'constellation') { c = el('span', 'ph', I.stars) } else { c = el('canvas'); c.width = c.height = 1; if (pic) { c.width = c.height = pic.width; c.getContext('2d').drawImage(pic, 0, 0) } }
     const t = el('span', '', `<b>${esc(o.name)}</b><small>${esc(extra ?? (o.type === 'constellation' ? o.alt[0] : `${this.kindOf(o)}, ${far(o)}`))}</small>`), h = A.altAz(o.dir)
-    r.append(c, t, el('em', h.alt > 0 ? 'up' : '', extra ? '' : h.alt > 0 ? `${Math.round(h.alt)}° ${wind(h.az, ABBR)}` : 'Not up now')); r.onclick = () => { A.open(o) }
+    r.append(c, t, el('em', h.alt > 0 ? 'up' : '', extra ? '' : h.alt > 0 ? `${Math.round(h.alt)}° ${wind(h.az, ABBR)}` : 'Not up now')); r.o = o; r.onclick = () => { this.start(r, o); A.drone.tap(o.t) }
     if (!pic && o.type !== 'constellation') { this.io ??= new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { this.io.unobserve(e.target); this.jobs.push([e.target.o, e.target]) } }), { root: this.body, rootMargin: '120px' }); c.o = o; requestAnimationFrame(() => this.io.observe(c)) }
     return r
   }
   search() {
-    this.jobs = []; const n = el('div'), f = el('label', 'find', `${I.search}<input type="search" placeholder="Saturn, black hole, M31" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="Search the sky">`), cats = el('div', 'cats'), list = el('div'), inp = f.querySelector('input')
+    this.jobs = []; const n = el('div'), f = el('label', 'find', `${I.search}<input type="search" placeholder="Search the sky" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="Search the sky">`), cats = el('div', 'cats'), list = el('div'), mine = el('div', 'strip'), inp = f.querySelector('input')
     inp.value = this.q; inp.oninput = () => { this.q = inp.value; fill() }
     for (const [k, l] of CATEGORIES) { const b = el('button', '', l); b.dataset.k = k; b.onclick = () => { this.cat = this.cat === k ? '' : k; fill() }; cats.append(b) }
+    const orb = o => { const b = el('button', 'orb', `<span>${esc(o.name)}</span>`), r = this.row(o), c = r.firstElementChild; b.o = o; b.prepend(c); b.onclick = () => this.start(b, o); return b }, sur = el('button', 'orb odd', `<i>${I.dice}</i><span>Surprise me</span>`)
+    sur.onclick = () => { const o = this.surprise(); if (o) { this.deck = null; this.keepDeck = true; A.open(o, { ms: 1900 }); this.keepDeck = false; A.drone.found(o.t) } }
+    const kept = store.get('saved', []), yours = [...new Set([...kept, ...store.get('recent', [])])].map(i => this.C.byId.get(i)).filter(Boolean).slice(0, 14); mine.append(sur, ...yours.map(o => { const b = orb(o); if (kept.includes(o.id)) b.classList.add('kept'); return b }))
     const fill = () => {
+      mine.hidden = !!(this.q.trim() || this.cat)
       cats.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === this.cat)); const q = plain(this.q.trim()), out = []
       for (const o of this.C.list) {
         if (this.cat && TYPES[o.type][1] !== this.cat) continue; if (o.type === 'planetmoon' && !q && this.cat !== 'planets') continue; let s = o.prio
@@ -230,18 +279,20 @@ export class UI {
       }
       out.sort((a, b) => b[0] - a[0]); list.replaceChildren(...out.slice(0, 60).map(x => this.row(x[1]))); if (!out.length) { const near = q.length > 4 ? this.C.list.filter(o => o.prio > 0).map(o => [Math.min(...[plain(o.name), ...plain(o.name).split(' ')].map(w => typos(q, w))), o]).filter(x => x[0] <= (q.length > 6 ? 2 : 1)).sort((a, b) => a[0] - b[0] || b[1].prio - a[1].prio).slice(0, 4) : []; list.append(el('p', 'empty', `Nothing called “${esc(this.q)}”. ${near.length ? 'Did you mean one of these?' : 'Try a catalogue number such as M42 or NGC 7000.'}`), ...near.map(x => this.row(x[1]))) } this.body.scrollTop = 0
     }
-    n.append(f, cats, list); this.show('search', n); fill(); if (matchMedia('(pointer: fine)').matches) inp.focus()
+    n.append(f, cats, mine, list); this.show('search', n); fill(); if (matchMedia('(pointer: fine)').matches) inp.focus()
   }
   journeys() {
     const n = el('div', '', '<h2>Journeys</h2><p class="lead">Short guided flights. Each stop is where it really is in your sky.</p>')
     for (const j of JOURNEYS) { const b = el('button', 'jour', `<b>${j.name}</b><small>${j.sub}</small><span class="dots"></span>`), d = b.querySelector('.dots'); j.stops.forEach(([id]) => { const o = this.C.byId.get(id), i = el('i'); i.style.left = `${o.t * 100}%`; i.style.background = depthColor(o.t); d.append(i) }); b.onclick = () => this.step(j, 0); n.append(b) }
     this.show('journeys', n)
   }
-  step(j, i) { const [id] = j.stops[i], o = this.C.byId.get(id); S.journey = { j, i }; A.open(o, { depth: true, ms: 2000 }); A.drone.chime(o.t) }
+  step(j, i) { this.deck = null; const [id] = j.stops[i], o = this.C.byId.get(id); S.journey = { j, i }; A.open(o, { depth: true, ms: 2000 }); if (i === j.stops.length - 1) haptic('land'); A.drone.chime(o.t) }
 
   // ------------------------------------------------------------ details
   detail(o) {
     const n = el('div'), J = S.journey, info = o.star !== undefined ? A.starInfo(o) : null, con = this.C.cons[o.con]; this.sheet.style.setProperty('--depth', depthColor(o.t || .4))
+    const k0 = this.deck = this.keepDeck ? this.deck : null
+    if (k0?.back && !J) { const h = el('div', 'from'), b = el('button', '', `${I.prev}<span>${k0.back.kind === 'search' ? 'Search' : 'See now'}</span>`); b.onclick = () => this.goBack(); h.append(b); n.append(h) }
     if (J) n.append(el('div', 'jhead', `<span>${esc(J.j.name)}, ${J.i + 1} of ${J.j.stops.length}</span><div>${J.j.stops.map((_, k) => `<i class="${k <= J.i ? 'on' : ''}"></i>`).join('')}</div>`))
     const k = this.kindOf(o), alt = (o.alt ?? []).filter(a => a && a !== o.name).join(', ')
     n.append(el('p', 'kind', esc(k + (con && o.type !== 'constellation' && !o.eph && !o.o ? ` in ${con.name}` : ''))), el('h2', '', esc(o.name)))
@@ -257,12 +308,14 @@ export class UI {
     }
     n.append(el('p', 'story', esc(o.text ?? this.autoText(o, info))))
     const lk = !J && looks(o); if (lk) n.append(el('div', 'looks', [['By eye', lk.eye], ['Small telescope', lk.scope]].filter(x => x[1]).map(x => `<p><b>${x[0]}</b>${esc(x[1][1])}</p>`).join('')))
-    const acts = el('div', 'acts'), a1 = el('button', J ? 'second' : 'primary', `${I.target}${S.mode === 'motion' || matchMedia('(pointer: coarse)').matches ? 'Find in sky' : 'Show in sky'}`), a2 = el('button', 'second', `${I.share}Share`)
-    a1.onclick = async () => { const coarse = matchMedia('(pointer: coarse)').matches; this.closeSheet(); if (coarse && S.mode !== 'motion') await A.followPhone(true); A.guideTo(o) }; a2.onclick = () => this.share(o); acts.append(a1, a2); n.append(acts)
+    const acts = el('div', 'acts'), a1 = el('button', J ? 'second' : 'primary', `${I.target}${S.mode === 'motion' || matchMedia('(pointer: coarse)').matches ? 'Find in sky' : 'Show in sky'}`), a2 = el('button', 'second only', I.share), a3 = el('button', 'second only', I.save), told = () => { const on = this.saved(o); a3.setAttribute('aria-pressed', on); a3.setAttribute('aria-label', on ? 'Saved. Remove from your list' : 'Save to your list') }; a2.setAttribute('aria-label', 'Share a picture'); told()
+    a3.onclick = () => { const on = this.save(o); told(); haptic(on ? 'land' : 'tick'); if (on) { a3.firstElementChild.animate?.([{ scale: .6 }, { scale: 1.25, offset: .45 }, { scale: 1 }], { duration: calm ? 1 : 380, easing: 'ease-out' }); if (!store.get('saveTold', false)) { store.set('saveTold', true); A.toast('Saved. Find it at the top of Search.') } } }
+    a1.onclick = async () => { const coarse = matchMedia('(pointer: coarse)').matches; this.closeSheet(); if (coarse && S.mode !== 'motion') await A.followPhone(true); A.guideTo(o) }; a2.onclick = () => this.share(o); acts.append(a1, ...(this.C.byId.get(o.id) ? [a3] : []), a2); n.append(acts)
     this.nowBox = el('div', 'now'); n.append(this.nowBox)
     const F = Object.entries(this.facts(o, info)); if (F.length) n.append(el('dl', '', F.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join('')))
     if (S.mode === 'motion' && (o.prio >= 7) && o.type !== 'constellation') { const b = el('button', 'text', 'Sky not lined up? Fix it with this'); b.style.margin = '14px 0 0 -12px'; b.onclick = () => this.alignTo(o); n.append(b) }
-    this.show('detail', n, 'detail'); this.nowAt = 0; this.rs = null; this.liveNow()
+    const nx = !J && k0?.list[k0.i + 1]; if (nx) { const b = el('button', 'link after', `<span><small>Next</small><b>${esc(nx.name)}</b></span>${I.next}`); b.onclick = () => this.swipe(1); n.append(b) }
+    this.show('detail', n, 'detail'); if (this.canSwipe(1) && touch() && !store.get('swipeTold', false)) { store.set('swipeTold', true); setTimeout(() => this.kind === 'detail' && A.toast('Swipe the page sideways for the next one.'), 1600) } this.nowAt = 0; this.rs = null; this.liveNow()
   }
   autoText(o, i) {
     if (o.type === 'star' && i) { const L = i.L, k = i.kind.toLowerCase(), an = /^[aeiou]/.test(k) ? 'An' : 'A'; return `${an} ${k}: ${i.note}. ${L ? `It shines with the light of ${L >= 1.5 ? `${num(L < 100 ? Math.round(L) : +L.toPrecision(2))} Suns` : `${L < .01 ? 'less than one hundredth' : `about ${Math.max(1, Math.round(L * 100))}%`} of the Sun`}` + (i.R > 3 ? ` and is roughly ${num(+i.R.toPrecision(2))} times as wide.` : '.') : 'Its distance is too great to measure well, so it must be very bright.'}` }
@@ -312,17 +365,21 @@ export class UI {
     const sun = E.riseSet(this.dirAt(this.C.byId.get('sun')), A.jd(), S.loc.lat, S.loc.lon, -.833), mid = nextMidnight(S.t)
     const J = [['Now', null], sun.set && ['Sunset', E.msOf(sun.set)], sun.set && ['Nightfall', E.msOf(sun.set) + 85 * 6e4], ['Midnight', mid], sun.rise && ['Sunrise', E.msOf(sun.rise)]].filter(Boolean)
     J.sort((a, b) => (a[1] ?? 0) - (b[1] ?? 0)).forEach(([l, t]) => { const b = el('button', '', l); b.onclick = () => A.glideTo(t ?? Date.now(), t === null); jumps.append(b) })
-    const seg = el('div', 'seg'); [['Paused', 0], ['1 min/s', 60], ['1 hr/s', 3600], ['1 day/s', 86400]].forEach(([l, r]) => { const b = el('button', '', l); b.onclick = () => { S.glide = null; S.live = false; S.rate = r; this.drawTime() }; b.dataset.r = r; seg.append(b) })
+    const seg = el('div', 'seg'); [['Paused', 0], ['1 min/s', 60], ['1 hr/s', 3600], ['1 day/s', 86400]].forEach(([l, r]) => { const b = el('button', '', l); b.onclick = () => { S.glide = null; S.coast = 0; S.live = false; S.rate = r; this.drawTime() }; b.dataset.r = r; seg.append(b) })
     const w = el('div', 'when', '<input type="datetime-local" min="1000-01-01T00:00" max="2999-12-31T23:59" aria-label="Jump to a date and time">'), i = w.firstElementChild; i.onchange = () => { const t = Date.parse(`${i.value}Z`), y = parseInt(i.value); if (isNaN(t)) return; if (y < 1000 || y > 2999) return A.toast('Astra covers the years 1000 to 2999.'); A.glideTo(fromWall(t)) }
     n.append(jumps, el('h3', '', 'Let time run'), seg, el('h3', '', 'Pick a date'), w); this.show('time', n, 'time')
-    const r = n.querySelector('#ribbon'); let x = null; r.onpointerdown = e => { x = e.clientX; r.setPointerCapture(e.pointerId); S.glide = null; S.live = false; S.rate = 0 }; r.onpointermove = e => { if (x === null) return; A.setTime(S.t - (e.clientX - x) * 9e4); x = e.clientX; this.drawTime() }; r.onpointerup = r.onpointercancel = () => { x = null; S.near = null }
-    r.onkeydown = e => { const d = { ArrowLeft: -10, ArrowRight: 10, PageUp: 60, PageDown: -60 }[e.key]; if (d) { e.preventDefault(); S.glide = null; A.setTime(S.t + d * 6e4); S.rate = 0; this.drawTime() } }; this.drawTime()
+    const r = n.querySelector('#ribbon'), sp = new Speed(), hour = this.hourTick = stepper(() => { haptic('tick'); A.drone.tick(.35) }); let x = null, moved = 0
+    r.onpointerdown = e => { r.setPointerCapture(e.pointerId); x = e.clientX; moved = S.coast ? 9 : 0; S.glide = null; S.coast = 0; S.live = false; S.rate = 0; sp.clear().add(x, 0, e.timeStamp) } // a moving strip stops under the finger
+    r.onpointermove = e => { if (x === null) return; const d = e.clientX - x; moved += Math.abs(d); if (moved < 5) return; A.pushTime(-d * MSPX); x = e.clientX; sp.add(x, 0, e.timeStamp); this.drawTime() }
+    r.onpointerup = e => { if (x === null) return; x = null; S.near = null; if (moved < 5) { const b = r.getBoundingClientRect(); return A.glideTo(S.t + (e.clientX - b.left - b.width / 2) * MSPX) } A.throwTime(-sp.get(e.timeStamp)[0] * MSPX) }
+    r.onpointercancel = () => { x = null; S.near = null }
+    r.onkeydown = e => { const d = { ArrowLeft: -10, ArrowRight: 10, PageUp: 60, PageDown: -60 }[e.key]; if (d) { e.preventDefault(); A.pushTime(d * 6e4); this.drawTime() } }; this.drawTime()
   }
   drawTime() {
     const s = this.body.querySelector('.tnow'); if (!s) return; s.children[0].textContent = at(S.t); s.children[1].textContent = say(S.t, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); const who = this.body.querySelector('.whose'), w0 = this.whose(); who.hidden = !w0; who.textContent = w0 && cap(w0)
     const inp = this.body.querySelector('.when input'), v = wall(S.t).toISOString().slice(0, 16); if (document.activeElement !== inp && inp.value !== v) inp.value = v
-    this.body.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', !S.live && !S.glide && +b.dataset.r === S.rate))
-    const c = this.body.querySelector('#ribbon canvas'), w = c.clientWidth, h = c.clientHeight, k = 2; if (c.width !== w * k) { c.width = w * k; c.height = h * k } const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, 0, 0); const px = 9e4, T = x => S.t + (x - w / 2) * px
+    this.body.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', !S.live && !S.glide && +b.dataset.r === S.rate)); this.seat(this.body.querySelector('.seg')); if (S.rate <= 60 && !S.glide) this.hourTick?.(Math.floor((S.t + 0) / 36e5))
+    const c = this.body.querySelector('#ribbon canvas'), w = c.clientWidth, h = c.clientHeight, k = 2; if (c.width !== w * k) { c.width = w * k; c.height = h * k } const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, 0, 0); const px = MSPX, T = x => S.t + (x - w / 2) * px
     // the strip is painted with real daylight, twilight and night
     const gr = g.createLinearGradient(0, 0, w, 0), N = 36; for (let i = 0; i <= N; i++) { const j = E.jdOf(T(i / N * w)), f = E.observerFrame(j, S.loc.lat, S.loc.lon), a = E.altitude(norm(mul(E.helio('earth', j), -1)), f.up), day = smooth(-2, 10, a), dusk = Math.exp(-(((a + 3) / 6) ** 2)); gr.addColorStop(i / N, `rgb(${Math.round(16 + 62 * day + 170 * dusk)},${Math.round(22 + 108 * day + 74 * dusk)},${Math.round(44 + 142 * day + 26 * dusk)})`) }
     g.fillStyle = gr; g.fillRect(0, 0, w, h); g.fillStyle = 'rgba(244,239,228,.9)'; g.textAlign = 'center'; g.font = '500 13px Figtree'; const hr = 36e5, t0 = nextHour(T(0)) - hr
@@ -337,9 +394,10 @@ export class UI {
     q(I.sound, 'Sound', () => S.sound, v => { S.sound = v; v ? A.drone.start() : A.drone.stop() }); q(I.shot, 'Picture', null, () => { this.closeSheet(); setTimeout(() => this.shoot(), 450) })
     const tiles = el('div', 'tiles'), tile = (l, k) => { const [get, set] = show(k), b = el('button', '', l), u = () => b.setAttribute('aria-checked', !!get()); b.setAttribute('role', 'switch'); b.onclick = () => { set(!get()); u() }; u(); tiles.append(b) }
     tile('Constellations', 'lines'); tile('Names', 'names'); tile('Milky Way', 'milky'); tile('Deep sky', 'deep'); tile('Asteroids and comets', 'minor'); tile('Horizon', 'horizon'); tile('Twinkling', 'twinkle'); tile('Direction grid', 'grid'); tile('Path of the Sun', 'ecliptic')
+    const feel = el('div', 'tiles'); if (canBuzz) { const b = el('button', '', 'Touch feedback'), v = () => b.setAttribute('aria-checked', buzz.on); b.setAttribute('role', 'switch'); b.onclick = () => { buzz.on = !buzz.on; store.set('buzz', buzz.on); v(); haptic('press') }; v(); feel.append(b) }
     const L = S.loc, link = (icon, a, b, f) => { const r = el('button', 'link', `${icon}<span><b>${esc(a)}</b><small>${esc(b)}</small></span>${I.next}`); r.onclick = f; return r }
     n.append(quick, el('h3', '', 'Show in the sky'), tiles, el('h3', '', 'Your sky'), link(I.place, this.placeText(), L.rough ? 'Guessed from your time zone. Tap to set it.' : L.manual ? 'Chosen by you' : 'From your phone', () => this.place()))
-    if (touch()) n.append(link(I.compass, 'Line up the sky', 'If it looks turned to one side', () => { if (S.mode !== 'motion') A.followPhone(); this.align() }))
+    if (touch()) n.append(link(I.compass, 'Line up the sky', 'If it looks turned to one side', () => { if (S.mode !== 'motion') A.followPhone(); this.align() })); if (canBuzz) n.append(el('h3', '', 'Feel'), feel)
     const ab = el('details', 'about', '<summary>About Astra</summary>'); ab.append(el('p', 'credits', `Astra computes the Sun, Moon, planets, ${this.C.minor.length} asteroids and comets and ${this.C.stars.n.toLocaleString('en')} stars on your device, to well within what the eye can tell. Planets and deep-sky objects are drawn larger than life until you zoom in, and every picture is painted by code, guided by what telescopes have seen. Nothing about you is tracked. To check for cloud, See now sends your position, rounded to about 10 km, to the free Open-Meteo weather service. Nothing else leaves your device.`), el('p', 'credits', 'Catalogues: <a href="https://github.com/astronexus/HYG-Database" target="_blank" rel="noopener">HYG 4.1</a> and <a href="https://github.com/mattiaverga/OpenNGC" target="_blank" rel="noopener">OpenNGC</a> (CC BY-SA 4.0), constellation figures from <a href="https://github.com/ofrohn/d3-celestial" target="_blank" rel="noopener">d3-celestial</a> (BSD), orbital elements from the Minor Planet Center via Stellarium, planetary theory VSOP87, magnetic model WMM2025, city names from <a href="https://www.geonames.org" target="_blank" rel="noopener">GeoNames</a> (CC BY 4.0). Typefaces: Figtree and Jost (OFL).')); ab.lastChild.style.marginTop = '10px'; n.append(ab)
     this.show('view', n)
   }
