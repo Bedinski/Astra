@@ -1,0 +1,15 @@
+<!doctype html><meta charset=utf-8><body style="margin:0;background:#04060c"><canvas id=c></canvas><script type=module>
+import {noiseVolume,compile,texture,QUAD_VS} from '../js/gl/core.js'
+import {Models} from '../js/gl/model-draw.js'
+const list=JSON.parse(new URLSearchParams(location.search).get('l')),S=+(new URLSearchParams(location.search).get('s')||300),cols=+(new URLSearchParams(location.search).get('c')||5)
+const c=document.getElementById('c');c.width=S*cols;c.height=S*Math.ceil(list.length/cols)
+const gl=c.getContext('webgl2',{preserveDrawingBuffer:true,alpha:false});gl.getExtension('EXT_color_buffer_float')
+const n=noiseVolume(gl),M=new Models(gl,n)
+const im=new Image;im.src='../data/milkyway.webp';await im.decode();M.milky=texture(gl,1,1);gl.bindTexture(gl.TEXTURE_2D,M.milky);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,im)
+const tm=compile(gl,QUAD_VS,`precision highp float;in vec2 vP;out vec4 o;uniform sampler2D uT;void main(){vec3 c=texture(uT,vP*.5+.5).rgb;c=1.-exp(-c*1.3);o=vec4(pow(c,vec3(1./2.2)),1.);}`)
+import('../js/gl/core.js').then(({target})=>{const t=target(gl,S,S,true)
+list.forEach((s,i)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,t.fb);gl.viewport(0,0,S,S);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA)
+try{M.draw(s,{rot:Models.view(s),time:3,steps:s.steps||44,px:S/500})}catch(e){document.title='ERR '+e.message;console.error(e.message)}
+gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport((i%cols)*S,c.height-S*(1+Math.floor(i/cols)),S,S);gl.disable(gl.BLEND);tm.use({uT:[1,gl.TEXTURE_2D,t.tex],uCenter:[0,0],uHalf:[1,1]});gl.drawArrays(gl.TRIANGLE_STRIP,0,4)})
+gl.finish();document.title=document.title||'done'})
+</script>
