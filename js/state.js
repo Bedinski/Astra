@@ -13,4 +13,4 @@ export const S = {
   sel: null, hero: null, guide: null, follow: null, fly: null, near: null, journey: null, touched: performance.now(), hud: false
 }
 if (S.loc && S.loc.rough) S.loc = null
-if (!S.loc) { const tz = -new Date().getTimezoneOffset(), z = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; S.loc = { lat: /Australia|Auckland|Argentina|Sao_Paulo|Johannesburg|Santiago/.test(z) ? -34 : 42, lon: clamp(tz / 4, -179, 179), rough: true } }
+if (!S.loc) { const y = new Date().getFullYear(), tz = -Math.max(new Date(y, 0, 1).getTimezoneOffset(), new Date(y, 6, 1).getTimezoneOffset()), z = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; S.loc = { lat: /Australia|Auckland|Argentina|Sao_Paulo|Johannesburg|Santiago/.test(z) ? -34 : 42, lon: clamp(tz / 4, -179, 179), rough: true } }

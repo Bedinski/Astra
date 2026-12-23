@@ -54,16 +54,22 @@ export function km(ly) {
   return `${num(sig(k, 3))} km`
 }
 
+// the last few thousand years, by date: the nearest one is used
+const HISTORY = [
+  [1896, 'the first cinemas were opening'], [1876, 'the telephone had just been invented'], [1859, 'Darwin was publishing On the Origin of Species'], [1840, 'people were taking the first photographs'], [1825, 'the first passenger railway was opening'], [1808, 'Beethoven was writing his Fifth Symphony'],
+  [1788, 'Mozart was writing music'], [1769, 'James Watt was improving the steam engine'], [1752, 'Benjamin Franklin was flying a kite in a thunderstorm'], [1725, 'Bach was writing music'], [1705, 'Halley was predicting the return of his comet'], [1687, 'Newton was working out gravity'],
+  [1665, 'people were first seeing cells through a microscope'], [1642, 'Rembrandt was painting The Night Watch'], [1610, 'Galileo was first pointing a telescope at the sky'], [1595, 'Shakespeare was writing his plays'], [1543, 'Copernicus was putting the Sun at the centre'], [1510, 'Michelangelo was painting the Sistine Chapel'],
+  [1492, 'Columbus was crossing the Atlantic'], [1455, 'Gutenberg was printing his first books'], [1420, 'the Forbidden City was being finished in Beijing'], [1349, 'the Black Death was sweeping Europe'], [1285, 'Marco Polo was travelling through China'], [1215, 'Genghis Khan was building an empire'],
+  [1165, 'Notre-Dame was going up in Paris'], [1125, 'Angkor Wat was being built'], [1066, 'the Normans were conquering England'], [1000, 'Vikings had reached North America'], [830, 'Baghdad was the world’s centre of learning'], [680, 'the first great mosques were being built'], [537, 'the Hagia Sophia was being finished'],
+  [450, 'the western Roman Empire was collapsing'], [300, 'the Maya were building great cities'], [100, 'Rome ruled the Mediterranean'], [-210, 'the first Great Wall of China was going up'], [-320, 'Alexander the Great’s empire was breaking apart'], [-500, 'the Buddha and Confucius were teaching'], [-776, 'the first Olympic Games were being held'],
+  [-1100, 'the Iron Age was beginning'], [-1330, 'Tutankhamun ruled Egypt'], [-1750, 'Hammurabi was writing down his laws'], [-2150, 'the city of Ur was building its great ziggurat'], [-2550, 'the Great Pyramid was going up'], [-3200, 'people were inventing writing']]
+// further back, by how long ago: each line covers everything up to that many years
 const PAST = [
-  [160, 'the telephone had just been invented'], [240, 'Mozart was writing music'], [330, 'Newton was working out gravity'], [430, 'Galileo first pointed a telescope at the sky'],
-  [560, 'Gutenberg was printing his first books'], [700, 'the Black Death was sweeping Europe'], [850, 'Genghis Khan was building an empire'], [1080, 'Vikings had reached North America'],
-  [1300, 'Baghdad was the world’s centre of learning'], [1480, 'the first mosques were being built'], [1650, 'the western Roman Empire was collapsing'], [2050, 'Rome ruled the Mediterranean'], [2300, 'Alexander the Great’s heirs were at war'],
-  [2650, 'the Buddha and Confucius were teaching'], [3000, 'the first Olympic Games were still to come'], [3500, 'Tutankhamun ruled Egypt'], [4200, 'Stonehenge was being finished'], [4700, 'the Great Pyramid was going up'],
-  [5600, 'people were inventing writing'], [7500, 'the first cities were forming'], [1.0e4, 'farming was spreading out of the Fertile Crescent'], [1.3e4, 'the last ice age was ending'], [1.8e4, 'people were painting bison in caves'],
-  [2.8e4, 'ice covered much of Europe and North America'], [4.5e4, 'Neanderthals still lived in Europe'], [9e4, 'modern humans were spreading out of Africa'], [1.8e5, 'our species was still confined to Africa'], [3.2e5, 'the first Homo sapiens were being born'],
-  [1.5e6, 'early humans were learning to use fire'], [3.4e6, 'our ancestors were first shaping stone tools'], [8e6, 'our ancestors had not yet split from chimpanzees'], [2.4e7, 'apes were a new idea and grass was spreading over the plains'], [4.6e7, 'whales still had legs'],
-  [6.5e7, 'mammals were taking over from the dinosaurs'], [1.4e8, 'dinosaurs ruled the land'], [2.2e8, 'the first dinosaurs were appearing'], [3.2e8, 'giant dragonflies flew through coal swamps'], [4.4e8, 'plants were creeping onto land'],
-  [5.8e8, 'the first animals with eyes were evolving'], [9e8, 'Earth was frozen from pole to pole'], [2.2e9, 'all life on Earth was single cells'], [3.0e9, 'oxygen was only starting to fill Earth’s air'], [4.2e9, 'life on Earth was just beginning'],
+  [7500, 'the first cities were forming'], [1.0e4, 'farming was spreading out of the Fertile Crescent'], [1.3e4, 'the last ice age was ending'], [1.8e4, 'people were painting bison in caves'],
+  [2.8e4, 'ice covered much of Europe and North America'], [4.0e4, 'people were carving the first ivory figures'], [4.6e4, 'Neanderthals still lived in Europe'], [9e4, 'modern humans were spreading out of Africa'], [1.8e5, 'nearly all of our species still lived in Africa'], [3.2e5, 'the first Homo sapiens were being born'],
+  [1.5e6, 'early humans were learning to use fire'], [3.4e6, 'our ancestors were first shaping stone tools'], [6e6, 'our ancestors were learning to walk upright'], [9e6, 'our ancestors had not yet split from chimpanzees'], [2.4e7, 'apes were a new idea and grass was spreading over the plains'], [3.8e7, 'Antarctica was freezing over'], [5.2e7, 'whales still had legs'],
+  [6.5e7, 'mammals were taking over from the dinosaurs'], [2.0e8, 'dinosaurs ruled the land'], [2.5e8, 'the first dinosaurs were appearing'], [3.2e8, 'giant dragonflies flew through coal swamps'], [4.8e8, 'plants were creeping onto land'],
+  [5.8e8, 'the first animals with eyes were evolving'], [7.2e8, 'Earth was frozen from pole to pole'], [2.2e9, 'nearly all life on Earth was single cells'], [3.0e9, 'oxygen was only starting to fill Earth’s air'], [4.2e9, 'life on Earth was just beginning'],
   [5.2e9, 'the Sun and Earth were only just forming'], [9e9, 'neither the Sun nor Earth existed'], [1.25e10, 'the first great galaxies were assembling'], [2e10, 'the universe was in its first billion years']]
 export function lightLeft(ly, year = new Date().getFullYear()) {
   if (!ly) return ''
@@ -72,5 +78,6 @@ export function lightLeft(ly, year = new Date().getFullYear()) {
   if (s < 5400) return `You see it as it was ${Math.round(s / 60)} minutes ago.`
   if (ly < 1) return `You see it as it was ${trim(s / 3600)} hours ago.`
   if (ly < 130) return `The light you see left it in ${Math.round(year - ly)}.`
-  return `When this light set out, ${PAST.find(p => ly < p[0])?.[1] ?? PAST.at(-1)[1]}.`
+  const then = year - ly, what = then > -3700 ? HISTORY.reduce((a, b) => Math.abs(b[0] - then) < Math.abs(a[0] - then) ? b : a) : PAST.find(p => ly < p[0]) ?? PAST.at(-1)
+  return `When this light set out, ${what[1]}.`
 }

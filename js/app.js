@@ -9,6 +9,7 @@ import { Drone } from './sound.js'
 import { UI } from './ui.js'
 import { S, store, calm } from './state.js'
 import { filterFor, init as initSeeing } from './tonight.js'
+import { say } from './clock.js'
 
 const $ = s => document.querySelector(s)
 const glc = $('#gl'), ov = $('#ov'), cx = ov.getContext('2d')
@@ -18,8 +19,8 @@ export const motion = new Motion(), drone = new Drone()
 // ---------------------------------------------------------------- time, place and ephemerides
 export const jd = () => E.jdOf(S.t)
 export function setTime(ms, live = false) { S.t = ms; S.live = live; if (live) S.rate = 1; solarAt = 0; minorAt = 0 }
-export function setLocation(lat, lon, rough = false, more = S.loc.lat === lat && S.loc.lon === lon ? { name: S.loc.name, manual: S.loc.manual } : {}) {
-  S.loc = { lat, lon, rough, ...more }; store.set('loc', S.loc); solarAt = minorAt = 0
+export function setLocation(lat, lon, rough = false, more = S.loc.lat === lat && S.loc.lon === lon ? { name: S.loc.name, manual: S.loc.manual, tz: S.loc.tz } : {}) {
+  S.loc = { lat, lon, rough, ...more }; store.set('loc', S.loc); solarAt = minorAt = 0; if (S.only) S.only.at = 0
   motion.decl = E.declination(lat, lon, 2000 + (jd() - 2451545) / 365.25)
 }
 /** let the sky wheel round to another moment instead of jumping there */
@@ -32,8 +33,12 @@ export function only(kind, ms, live = true) {
   const b = $('#only'); if (!kind) { S.only = null; sky.only(null); b.hidden = true; return }
   if (S.focus.want) focusDepth(S.focus.to, false)
   if (!live) glideTo(ms); S.only = filterFor(kind, ms); sky.only(S.only.ids); b.hidden = false; b.firstElementChild.textContent = kind === 'eye' ? 'By eye' : 'Small telescope'
-  if (S.mode !== 'motion' && S.only.first) { S.resume = false; flyTo(S.only.first, 70); setTimeout(() => { S.follow = null }, 1700) }
+  if (S.mode !== 'motion' && S.only.first) { S.resume = false; flyTo(S.only.first, 70); letGo(S.only.first, 1700) }
 }
+/** stop tracking something after a while, unless the view has moved on to something else by then */
+export const letGo = (o, ms) => setTimeout(() => { if (S.follow === o && !S.sel) S.follow = null }, ms)
+/** going to something the filter hides would land on an empty patch, so bring the whole sky back first */
+const reveal = o => { if (S.only && o.id && o.star === undefined && !S.only.ids.has(o)) { only(null); toast('Showing the whole sky again.') } }
 export const saveShow = () => store.set('show', S.show)
 export const enuOf = dir => apply(frame.toENU, dir)
 export const altAz = dir => { const e = enuOf(dir), [a, h] = [mod(Math.atan2(e[0], e[1]) * R2D, 360), Math.asin(clamp(e[2], -1, 1)) * R2D]; return { az: a, alt: h } }
@@ -78,12 +83,19 @@ export async function followPhone(silent) {
   const ok = await motion.start()
   if (!ok) { if (!silent) toast(Motion.supported() ? 'Astra cannot feel your phone move. Allow motion access in your browser settings, then reload.' : 'This device has no motion sensors, so drag to look around.'); return false }
   setLocation(S.loc.lat, S.loc.lon, S.loc.rough)
-  S.resume = false; S.mode = 'motion'; S.fly = S.follow = null; S.vel = [0, 0]; ui.motion()
+  S.resume = false; S.mode = 'motion'; stayAwake(); S.fly = S.follow = null; S.vel = [0, 0]; ui.motion()
   if (motion.kind === 'ios' && !motion.aligned) setTimeout(() => { if (!motion.aligned && S.mode === 'motion') toast('Hold your phone upright for a moment so the compass can settle.') }, 1800)
   if (motion.kind === 'relative' && !motion.told) toast('This phone has no compass, so north is a guess.', { label: 'Line it up', fn: () => ui.align() }); motion.told = true
   return true
 }
-export function freeLook() { if (S.mode === 'free') return; syncFree(); S.mode = 'free'; ui.motion() }
+export function freeLook() { if (S.mode === 'free') return; syncFree(); S.mode = 'free'; stayAwake(); ui.motion() }
+/** Nobody touches the screen while holding a phone up to the sky, so ask it not to go dark. */
+let lock = null
+async function stayAwake() {
+  const want = () => S.mode === 'motion' && !document.hidden
+  if (!want()) { lock?.release().catch(() => {}); lock = null; return } if (lock && !lock.released) return
+  try { const l = await navigator.wakeLock?.request('screen'); if (want()) lock = l; else l?.release() } catch { /* not allowed on low battery */ }
+}
 export function flyTo(o, fov, ms = 1500) {
   if (S.mode === 'motion') freeLook()
   S.vel = [0, 0]; S.fly = { o, t0: performance.now(), ms: calm ? 1 : ms, q0: S.q, f0: S.fov, f1: fov ?? S.fov }; S.follow = o
@@ -113,7 +125,7 @@ function updateCamera(dt, now) {
 }
 
 // ---------------------------------------------------------------- depth focus
-export function focusDepth(t, on = true) { const f = S.focus; f.to = clamp(t); if (!f.on && !f.want) f.t = f.to; f.want = on ? 1 : 0; minorAt = 0; drone.depth(on ? f.to : .5); ui.rail() }
+export function focusDepth(t, on = true) { const f = S.focus; if (on && S.only) only(null); f.to = clamp(t); if (!f.on && !f.want) f.t = f.to; f.want = on ? 1 : 0; minorAt = 0; drone.depth(on ? f.to : .5); ui.rail() }
 function updateFocus(dt) {
   const f = S.focus, old = f.t
   f.t += (f.to - f.t) * (1 - Math.exp(-dt * 7)); f.on += (f.want - f.on) * (1 - Math.exp(-dt * 6)); if (f.on < .002) f.on = 0
@@ -266,6 +278,7 @@ export const lookOf = o => o.look ?? (o.star !== undefined ? starInfo(o).look : 
 
 // ---------------------------------------------------------------- opening things up close
 export function open(o, opt = {}) {
+  reveal(o)
   if (S.mode === 'motion') S.resume = true // go back to following the phone afterwards
   if (o.type === 'constellation') { S.sel = null; flyTo(o, 55); ui.detail(o); return }
   S.guide = null; ui.guide(null); S.sel = o; S.touched = performance.now()
@@ -277,7 +290,7 @@ export function open(o, opt = {}) {
   ui.detail(o)
 }
 export function close() { if (S.hero) S.hero.want = 0; if (S.journey) focusDepth(S.focus.to, false); S.sel = null; S.journey = null; S.follow = null; if (S.resume) followPhone(true) }
-export function guideTo(o) { S.guide = o; if (S.mode !== 'motion') { S.guide = null; flyTo(o, Math.min(S.fov, 40)) } }
+export function guideTo(o) { reveal(o); S.guide = o; if (S.mode !== 'motion') { S.guide = null; flyTo(o, Math.min(S.fov, 40)) } }
 
 function heroFrame(dt, now) {
   const h = S.hero; if (!h) return null
@@ -321,8 +334,8 @@ glc.addEventListener('pointerup', up); glc.addEventListener('pointercancel', up)
 glc.addEventListener('wheel', e => { e.preventDefault(); if (S.hero || !S.ready) return; S.fly = null; setFov(S.fov * Math.exp(e.deltaY * .0012)); S.touched = performance.now() }, { passive: false })
 const hover = e => { if (e.pointerType === 'mouse') glc.style.cursor = S.hero ? 'grab' : 'default' }
 addEventListener('keydown', e => {
-  if (e.target.matches('input')) return; const k = S.fov * .06
-  if (e.key === 'Escape') ui.closeSheet(); else if (e.target.closest?.('#rail')) return
+  if (!S.ready || e.ctrlKey || e.metaKey || e.altKey) return; const k = S.fov * .06
+  if (e.key === 'Escape') ui.closeSheet(); else if (ui.isOpen() || e.target.closest?.('#rail,input')) return
   else if (e.key === 'ArrowLeft') { freeLook(); S.follow = null; S.az -= k } else if (e.key === 'ArrowRight') { freeLook(); S.follow = null; S.az += k } else if (e.key === 'ArrowUp') { freeLook(); S.follow = null; S.alt = Math.min(89, S.alt + k) } else if (e.key === 'ArrowDown') { freeLook(); S.follow = null; S.alt = Math.max(-89, S.alt - k) }
   else if (e.key === '+' || e.key === '=') setFov(S.fov * .85); else if (e.key === '-') setFov(S.fov / .85); else if (e.key === '/') { e.preventDefault(); ui.panel('search') }
 })
@@ -363,7 +376,7 @@ export function capture() {
       const c = document.createElement('canvas'); c.width = sky.w; c.height = sky.h; const g = c.getContext('2d'), v = $('#cam')
       if (S.ar && v.videoWidth) { const k = Math.max(c.width / v.videoWidth, c.height / v.videoHeight), a = v.videoWidth * k, b = v.videoHeight * k; g.drawImage(v, (c.width - a) / 2, (c.height - b) / 2, a, b) } else { g.fillStyle = '#05070d'; g.fillRect(0, 0, c.width, c.height) }
       g.drawImage(glc, 0, 0); g.drawImage(ov, 0, 0, c.width, c.height)
-      const u = c.width / W, d = new Date(S.t); g.fillStyle = 'rgba(244,239,228,.92)'; g.font = `400 ${26 * u}px Jost`; g.textBaseline = 'alphabetic'; g.fillText('Astra', 20 * u, c.height - 40 * u); g.font = `500 ${14 * u}px Figtree`; g.fillText(d.toLocaleString([], { dateStyle: 'long', timeStyle: 'short' }), 20 * u, c.height - 20 * u)
+      const u = c.width / W; g.fillStyle = 'rgba(244,239,228,.92)'; g.font = `400 ${26 * u}px Jost`; g.textBaseline = 'alphabetic'; g.fillText('Astra', 20 * u, c.height - 40 * u); g.font = `500 ${14 * u}px Figtree`; g.fillText(say(S.t, { dateStyle: 'long', timeStyle: 'short' }), 20 * u, c.height - 20 * u)
       c.toBlob(res, 'image/jpeg', .93)
     }
   })
@@ -410,8 +423,7 @@ async function begin(useMotion) {
   if (S.ready) return
   S.ready = true; document.body.classList.remove('intro'); S.fov = 82
   const m = useMotion ? followPhone(true).then(ok => { if (!ok) toast('Astra cannot feel your phone move, so drag to look around.') }) : Promise.resolve()
-  if (!useMotion) flyTo(C.byId.get(ss.moon && altAz(ss.moon.dir).alt > 8 ? 'moon' : 'jupiter'), 68, 2600)
-  setTimeout(() => { S.follow = null }, 2700)
+  if (!useMotion) { const o = C.byId.get(altAz(ss.moon.dir).alt > 8 ? 'moon' : 'jupiter'); flyTo(o, 68, 2600); letGo(o, 2700) }
   // one permission question at a time
   if (!S.loc.manual) m.then(locate).then(ok => { if (!ok && S.loc.rough) toast('Your location is only a guess for now.', { label: 'Set it', fn: () => ui.place() }) })
   S.fly || setTimeout(() => setFov(68), 50); sweep()
@@ -421,17 +433,19 @@ async function main() {
   try { sky = new Sky(glc) } catch (e) { document.body.classList.add('broken'); $('#intro-line').textContent = e.message === 'no-webgl2' ? 'Your browser cannot draw this sky. Astra needs WebGL 2, which current versions of Safari, Chrome and Firefox all have.' : 'Something went wrong while starting the graphics. Reloading may help.'; $('#go').hidden = true; $('#intro-fine').hidden = true; console.error(e); return }
   const go = $('#go'), P = [0, 0], prog = () => go.style.setProperty('--p', P[0] * .7 + P[1] * .3)
   const img = new Image(); img.src = 'data/milkyway.webp'
-  try { C = await loadCatalog(p => { P[0] = p; prog() }); await img.decode(); P[1] = 1; prog() } catch (e) { console.error(e); $('#intro-line').textContent = 'The star catalogue did not load. Check your connection and reload.'; go.hidden = true; return }
+  try { C = await loadCatalog(p => { P[0] = p; prog() }); await img.decode(); P[1] = 1; prog() } catch (e) { console.error(e); $('#intro-line').textContent = 'The star catalogue did not load. Check your connection.'; go.style.removeProperty('--p'); go.disabled = false; go.firstElementChild.textContent = 'Try again'; go.onclick = () => location.reload(); return }
   sky.setMilkyWay(img); sky.setStars(C.stars); sky.setSprites(C.specs, C.sprites); C.sprites.forEach(x => { x.o.sz = x.size; x.o.mp = x.minPx })
   // nearest and most famous first, so they are painted by the time you look
   const pr = new Map(C.sprites.map(s => [s.layer, -s.o.prio])); C.sprites.forEach(s => pr.set(s.layer, Math.min(pr.get(s.layer), -s.o.prio))); sky.queue.sort((a, b) => pr.get(a) - pr.get(b))
   const segs = []; C.cons.forEach((c, id) => c.lines.forEach(l => { for (let i = 1; i < l.length; i++) segs.push({ a: sph(...l[i - 1]), b: sph(...l[i]), kind: 0, id, alpha: 1, gap: true }) })); sky.setLines('con', segs)
   initSeeing(C); ui = new UI(C); Promise.all([400, 550, 650].map(w => document.fonts?.load(`${w} 16px Figtree`))).finally(() => { fontsIn = true }); resize(); addEventListener('resize', resize); setLocation(S.loc.lat, S.loc.lon, S.loc.rough)
-  glc.addEventListener('webglcontextlost', e => { e.preventDefault(); setTimeout(() => location.reload(), 400) })
+  // away from the app: camera off, sound off, screen free to sleep
+  document.addEventListener('visibilitychange', () => { if (document.hidden && S.ar) ui.camera(); if (S.sound) document.hidden ? drone.ctx?.suspend() : drone.ctx?.resume(); stayAwake() })
+  ui.settle(); glc.addEventListener('webglcontextlost', e => { e.preventDefault(); setTimeout(() => location.reload(), 400) })
   // open on the galactic centre if it is up, otherwise the brightest part of the Milky Way above the horizon
   updateSolar(0); const mw = [[266, -29], [275, -14], [310, 41], [15, 61], [95, 15], [130, -46], [190, -61]].map(p => altAz(sph(...p))).sort((a, b) => Math.min(b.alt, 40) - Math.min(a.alt, 40))[0]; S.az = mw.az; S.alt = clamp(mw.alt - 4, 14, 60)
   requestAnimationFrame(tick)
-  const mob = Motion.supported(); go.disabled = false; go.firstElementChild.textContent = mob ? 'Look up' : 'Start exploring'; $('#go-touch').hidden = !mob; if (!mob) $('#intro-fine').textContent = 'Best on a phone. Astra asks for your location so the sky matches yours; it never leaves this device.'
+  const mob = Motion.supported(); go.disabled = false; go.firstElementChild.textContent = mob ? 'Look up' : 'Start exploring'; $('#go-touch').hidden = !mob; if (!mob) $('#intro-fine').textContent = 'Best on a phone. Astra asks for your location so the sky matches yours. Your exact place never leaves this device.'
   go.onclick = () => begin(mob); $('#go-touch').onclick = () => begin(false)
   const q = new URLSearchParams(location.search).get('o'); if (q && C.byId.has(q)) { go.onclick = () => { begin(false); setTimeout(() => open(C.byId.get(q)), 1200) } }
   window.astra = { S, C, sky, open, flyTo, focusDepth, setTime, setLocation, begin, ui, altAz, motion, ephem }

@@ -14,9 +14,9 @@ export class Motion {
       this.h = e => this.read(e, e.type === 'deviceorientationabsolute' || e.absolute === true)
       addEventListener('deviceorientationabsolute', this.h); addEventListener('deviceorientation', this.h)
     }
-    if (this.q) return true
+    if (this.live) return true
     return new Promise(res => {
-      const t0 = performance.now(), iv = setInterval(() => { if (this.q || performance.now() - t0 > wait) { clearInterval(iv); res(!!this.q) } }, 60)
+      const t0 = performance.now(), iv = setInterval(() => { if (this.live || performance.now() - t0 > wait) { clearInterval(iv); res(this.live) } }, 60)
     })
   }
   read(e, absolute) {
@@ -53,6 +53,6 @@ export class Motion {
     const d = angDiff(off, this.offset), k = Math.abs(d) > 25 ? .05 : .012 * Math.min(1, 15 / Math.max(acc || 15, 5))
     this.offset = mod(this.offset + d * k, 360)
   }
-  get live() { return this.q && performance.now() - this.last < 1500 }
+  get live() { return !!this.q && performance.now() - this.last < 1500 }
 }
 export { len }

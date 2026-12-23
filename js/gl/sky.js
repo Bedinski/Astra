@@ -121,7 +121,8 @@ export class Sky {
     for (let i = 1; i <= 6; i++) this.t.push(target(gl, Math.max(2, w >> i), Math.max(2, h >> i), this.hdr))
   }
   setMilkyWay(img) {
-    const gl = this.gl, max = gl.getParameter(gl.MAX_TEXTURE_SIZE); if (img.width > max) return
+    const gl = this.gl, max = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+    if (img.width > max) { const c = document.createElement('canvas'); c.width = max; c.height = max / 2; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); img = c }
     const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t)
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, gl.RGB, gl.UNSIGNED_BYTE, img); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
     gl.generateMipmap(gl.TEXTURE_2D)

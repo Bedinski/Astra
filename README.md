@@ -13,7 +13,7 @@ Astra is a web app. There is nothing to install, no account and no paid service 
 - **Shows distance as a place you can go.** Drag the depth rail, or touch one of the well-known objects along it, to pull focus from the solar system out through nearby stars, the Milky Way and its neighbours to the deep universe. Near things are ice blue and far things redden, the way light does as space stretches.
 - **Goes well past stars.** 83,509 stars, about 3,300 nebulae, clusters and galaxies, 477 asteroids and comets, and a hand-written set of black holes, supernovae, pulsars, quasars, exoplanet hosts and interstellar visitors.
 - **Lets you look closely.** Tap anything for a live 3D close-up you can turn with a finger, how far away it is, and what was happening on Earth when its light set out.
-- **Helps you find things.** Search, Tonight (what is worth going outside for), five guided journeys, an arrow that leads you to any object, and a time control that runs the sky forwards or back.
+- **Helps you find things.** Search, See now (what is worth going outside for), five guided journeys, an arrow that leads you to any object, and a time control that runs the sky forwards or back.
 - **Respects the dark.** Night vision turns the whole screen red.
 
 ## How positions are worked out
@@ -46,7 +46,7 @@ Motion sensors and the camera need HTTPS, so test those on the published site. `
 | Asteroid and comet orbits | Minor Planet Center, via [Stellarium](https://github.com/Stellarium/stellarium) | |
 | Planetary theory, magnetic model | VSOP87 (Bretagnon and Francou), WMM2025 (NOAA/NCEI) | |
 | Cloud forecast | [Open-Meteo](https://open-meteo.com), fetched live with your position rounded to about 10 km | CC BY 4.0 |
-| City names | [GeoNames](https://www.geonames.org), via [all-the-cities](https://github.com/zeke/all-the-cities) | CC BY 4.0 |
+| City names | [GeoNames](https://www.geonames.org), via [all-the-cities](https://github.com/zeke/all-the-cities); time zones by [tz-lookup](https://github.com/darkskyapp/tz-lookup) | CC BY 4.0; CC0 |
 | Typefaces | [Figtree](https://github.com/erikdkennedy/figtree), [Jost](https://github.com/indestructible-type/Jost) | SIL OFL 1.1 |
 
 The files in `data/` derived from HYG and OpenNGC are shared under CC BY-SA 4.0.

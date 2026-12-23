@@ -5,16 +5,16 @@ import * as Q from './seeing.js'
 import { SIGHTS, STARS, SHAPES, bodyNote, height } from './sights.js'
 import { S, store } from './state.js'
 import { I } from './icons.js'
+import { abroad, clock, hour, nextHour } from './clock.js'
 import { clamp, dot, sep } from './astro/math.js'
 
 const el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h !== undefined) e.innerHTML = h; return e }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 const WIND = ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'], HR = 36e5
-const clock = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), hour = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric' })
 const altIn = (f, d) => E.altitude(d, f.up), azIn = (f, d) => (Math.atan2(dot(d, f.east), dot(d, f.north)) * 180 / Math.PI + 360) % 360
 
 // ---------------------------------------------------------------- light and weather for this place
-let C, light = null, wx = null, asked = ''
+let C, light = null, wx = null, rest = { at: '', until: 0 }, busy = null
 export const init = cat => { C = cat }
 const here = () => `${S.loc.lat.toFixed(1)},${S.loc.lon.toFixed(1)}`
 /** town glow: what you chose for this place, or a guess from the cities around it */
@@ -24,11 +24,14 @@ async function lightHere(cities) {
 }
 const chooseLight = i => { store.set('light', { lat: S.loc.lat, lon: S.loc.lon, i }); light = { at: here(), i, chosen: true } }
 /** hourly cloud from Open-Meteo, kept for 45 minutes and reused offline while it still covers the hour */
-async function weather() {
+async function weather() { while (busy) await busy; return busy = forecast().finally(() => { busy = null }) }
+async function forecast() {
   const at = here(); if (S.loc.rough) { wx = null; return }
   if (wx?.at !== at) { const w = store.get('weather', null); wx = w?.at === at ? w : null }
-  if (wx && Date.now() - wx.got < 45 * 6e4) return
-  try { const r = await fetch(Q.forecastURL(S.loc.lat, S.loc.lon), { signal: AbortSignal.timeout?.(9000), referrerPolicy: 'no-referrer', credentials: 'omit' }), hours = r.ok ? Q.readForecast(await r.json()) : null; if (hours?.length && at === here()) { wx = { at, got: Date.now(), hours }; store.set('weather', wx) } } catch { /* offline: carry on without */ }
+  if ((wx && Date.now() - wx.got < 45 * 6e4) || (rest.at === at && Date.now() < rest.until)) return
+  let wait = 2 // minutes before asking again after a miss; longer when the service says it is busy
+  try { const r = await fetch(Q.forecastURL(S.loc.lat, S.loc.lon), { signal: AbortSignal.timeout?.(9000), referrerPolicy: 'no-referrer', credentials: 'omit' }); if (r.status === 429) wait = 60; const hours = r.ok ? Q.readForecast(await r.json()) : null; if (hours?.length && at === here()) { wx = { at, got: Date.now(), hours }; store.set('weather', wx); return } } catch { /* offline: carry on without */ }
+  rest = { at, until: Date.now() + wait * 6e4 }
 }
 
 // ---------------------------------------------------------------- the sky at one moment
@@ -75,7 +78,7 @@ export const looks = o => { for (const k in SIGHTS) if (find(k, SIGHTS[k]) === o
 const GROUPS = { eye: [['solar', 'Moon and planets', 9], ['deep', 'Faint glows', 7], ['stars', 'Bright stars', 7], ['shapes', 'Star patterns', 4]], scope: [['solar', 'Moon and planets', 9], ['deep', 'Clusters, nebulae and galaxies', 12], ['pairs', 'Double stars', 5]] }
 
 export function panel(ui, ms) {
-  const n = el('div', 'seen'), kind = () => store.get('seeWith', 'eye'); ui.show('tonight', n); let at = ms, drawn = 0
+  const n = el('div', 'seen'), kind = () => store.get('seeWith', 'eye'); ui.show('tonight', n); ui.seenFrom = here(); let at = ms, drawn = 0
   const redo = () => { if (ui.kind === 'tonight' && n.isConnected) draw() }
   const draw = () => {
     const now = S.t, sunAlt = E.altitude(A.ephem().sun.dir, E.observerFrame(E.jdOf(now), S.loc.lat, S.loc.lon).up), { lat, lon } = S.loc, sunDir = ui.dirAt(C.byId.get('sun')), j = E.jdOf(now)
@@ -88,11 +91,12 @@ export function panel(ui, ms) {
     const seg = el('div', 'seg two'); for (const [k, l] of [['eye', 'Just my eyes'], ['scope', 'Small telescope']]) { const b = el('button', '', l); b.setAttribute('aria-pressed', kind() === k); b.onclick = () => { store.set('seeWith', k); draw() }; seg.append(b) } box.append(seg)
 
     // conditions
-    const hours = night(s, t0, up), card = el('div', 'cond'), [title, line] = verdict(s, scope, lit && !at, hours, up)
+    const stays = up.always === 'up', hours = stays ? [] : night(t0, sunDir), card = el('div', 'cond'), [title, line] = verdict(s, scope, lit && !at, hours, stays)
     card.append(el('b', '', esc(title)), el('p', '', esc(line)))
     if (hours.length > 2) {
       const top = Math.max(...hours.map(h => h.q)), best = top - Math.min(...hours.map(h => h.q)) > .08 ? top - .02 : 9, bar = el('div', 'hours'); hours.forEach((h, i) => { const b = el('button', h.q >= best ? 'best' : '', `<i style="height:${6 + h.q * 46}px"></i>${hours.length <= 7 || i % 2 === 0 ? `<span>${hour(h.ms).replace(/\s/g, ' ')}</span>` : '<span></span>'}`); b.setAttribute('aria-pressed', Math.abs(h.ms - t) < HR / 2); b.setAttribute('aria-label', `${hour(h.ms)}: ${h.w ? h.w.name : 'no forecast'}, ${h.q > .6 ? 'good' : h.q > .3 ? 'fair' : 'poor'} viewing`); b.onclick = () => { at = Math.abs(h.ms - now) < HR / 2 && !lit ? undefined : h.ms; draw() }; bar.append(b) }); card.append(bar)
     }
+    if (abroad(t)) card.append(el('small', '', `Times are local to ${esc(S.loc.name || 'that place')}.`))
     if (S.loc.rough) { const b = el('button', 'text', 'Set your place for the right sky and weather'); b.onclick = () => ui.place(); card.append(b) }
     else card.append(el('small', '', w ? 'Weather: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>' : drawn ? (wx?.at === here() ? 'The forecast does not reach this time, so cloud is not counted.' : 'No forecast right now, so check for cloud yourself.') : 'Checking the weather'))
     box.append(card)
@@ -109,19 +113,20 @@ export function panel(ui, ms) {
 
     // town light
     box.append(el('h3', '', 'How dark is it where you are?')); const ls = el('div', 'seg'); Q.LIGHTS.forEach(([l], i) => { const b = el('button', '', l); b.setAttribute('aria-pressed', light?.i === i); b.onclick = () => { chooseLight(i); draw() }; ls.append(b) }); box.append(ls, el('p', 'fineprint', light?.chosen ? 'Chosen by you for this place.' : S.loc.rough ? 'A guess. Pick the one that fits.' : 'Guessed from the towns around you. Change it if it looks wrong.'))
-    const y = ui.body.scrollTop; n.replaceChildren(box); ui.body.scrollTop = y
+    const y = ui.body.scrollTop, was = n.contains(document.activeElement) ? document.activeElement.textContent : null; n.replaceChildren(box); if (was) [...n.querySelectorAll('button')].find(b => b.textContent === was)?.focus({ preventScroll: true }); ui.body.scrollTop = y
   }
   light ??= { at: '', i: 1 }; draw()
   Promise.all([lightHere(() => ui.cities()).then(redo), weather()]).then(() => { drawn = 1; redo() })
 }
 
 /** hour by hour through the dark */
-function night(s, t0, up) {
-  const out = [], end = up.rise ? E.msOf(up.rise) : t0 + 12 * HR; if (end < t0) return out
-  for (let t = Math.ceil(t0 / HR) * HR; t < end && out.length < 14; t += HR) { const x = scene(t); if (x.c.sunAlt < -5) out.push({ ms: t, q: Q.quality(x.lim, x.w), w: x.w, lim: x.lim, moon: x.c.moonAlt > 0 && x.ss.moon.phase > .35 }) }
+function night(t0, sunDir) {
+  const out = [], rise = E.riseSet(sunDir, E.jdOf(t0), S.loc.lat, S.loc.lon, -.833).rise, end = rise ? E.msOf(rise) : t0 + 12 * HR
+  for (let t = nextHour(t0); t < end && out.length < 14; t += HR) { const x = scene(t); if (x.c.sunAlt < -5) out.push({ ms: t, q: Q.quality(x.lim, x.w), w: x.w, lim: x.lim, moon: x.c.moonAlt > 0 && x.ss.moon.phase > .35 }) }
   return out
 }
-function verdict(s, scope, waiting, hours, up) {
+function verdict(s, scope, waiting, hours, stays) {
+  if (stays) return ['The Sun stays up', 'It does not set here at this time of year, so no stars come out.']
   const { w, c, lim } = s, cover = w?.cover ?? 0, moon = c.moonAlt > 0 && s.ss.moon.phase > .35, why = []
   const title = c.sunAlt > -1 ? 'Too light for stars' : cover > .87 ? (w.name === 'Fog' ? 'Fogged in' : 'Clouded over') : cover > .55 ? 'Look through the gaps' : c.sunAlt > -9 ? 'Still twilight' : lim > 5.7 ? 'A superb dark sky' : lim > 4.6 ? 'Good viewing' : lim > 3.5 ? 'Fair viewing' : 'Only the brightest things'
   if (w && cover <= .87) why.push(w.name); if (cover > .87) { /* nothing else matters */ } else { if (moon) why.push(s.ss.moon.phase > .8 ? 'bright moonlight' : 'some moonlight'); if (c.light < 2) why.push(c.light ? 'suburban glow' : 'city lights') }
@@ -132,6 +137,6 @@ function verdict(s, scope, waiting, hours, up) {
   const best = hours.reduce((a, h) => !a || h.q > a.q + .04 ? h : a, null), q = Q.quality(lim, w)
   if (best && best.q > q + .12 && Math.abs(best.ms - s.ms) > HR / 2) line += `${line ? ' ' : ''}Better around ${hour(best.ms)}${best.w && cover - best.w.cover > .3 ? ', when the cloud should thin' : moon && !best.moon ? ', once the Moon is down' : ''}.`
   else if (cover > .87) line += 'No clear spell is forecast before dawn.'
-  if (waiting) line = `It is still light. From ${clock(s.ms)}: ${line[0] ? line[0].toLowerCase() + line.slice(1) : ''}`
+  if (waiting) line = `It is light outside. From ${clock(s.ms)}: ${line[0] ? line[0].toLowerCase() + line.slice(1) : ''}`
   return [title, line]
 }

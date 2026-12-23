@@ -6,7 +6,7 @@ import { railT } from './depth.js'
 import { starColor } from './gl/sky.js'
 
 // already in the curated list under their own coordinates
-const DUPES = new Set(['C041', 'ESO056-115', 'NGC 292', 'IC 434', 'NGC 1275', 'NGC 2239', 'IC 1805', 'IC 1848', 'IC 1396'])
+const DUPES = new Set(['C041', 'ESO056-115', 'NGC 292', 'IC 434', 'NGC 1275', 'NGC 2239', 'IC 1805', 'IC 1848', 'IC 1396', 'IC 4703', 'NGC 2238', 'NGC 4039', 'NGC 6995'])
 export const TYPES = {
   sun: ['Our star', 'planets'], moon: ['Our Moon', 'planets'], planet: ['Planet', 'planets'], dwarf: ['Dwarf planet', 'planets'], planetmoon: ['Moon of Jupiter', 'planets'],
   asteroid: ['Asteroid', 'rocks'], comet: ['Comet', 'rocks'], interstellar: ['Interstellar visitor', 'rocks'], tno: ['Distant icy world', 'rocks'], craft: ['Spacecraft', 'rocks'],
@@ -27,7 +27,7 @@ export async function loadCatalog(progress = () => {}) {
   let n = 0
   const [sb, mb, names, dso, minor, cons] = await Promise.all(jobs.map(j => get(j, j.endsWith('bin') ? 'arrayBuffer' : 'json').then(r => (progress(++n / jobs.length), r))))
   const C = { list: [], byId: new Map(), cons }
-  const add = o => { o.t = railT(o.ly); C.list.push(o); C.byId.set(o.id, o); return o }
+  const add = o => { o.t = railT(o.ly); o.name = o.name.replace(/'/g, '’'); C.list.push(o); C.byId.set(o.id, o); return o }
 
   // ---- stars
   const dv = new DataView(sb), md = new DataView(mb), N = sb.byteLength / 12

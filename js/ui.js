@@ -2,6 +2,7 @@ import * as A from './app.js'
 import * as E from './astro/ephem.js'
 import { panel, looks } from './tonight.js'
 import { S, store } from './state.js'
+import { abroad, clock as at, fromWall, nextHour, nextMidnight, offset, say, wall } from './clock.js'
 import { I } from './icons.js'
 import { TYPES, CATEGORIES } from './catalog.js'
 import { layerOf, lyAt, railT, depthColor, dist, shortDist, km, lightLeft, num } from './depth.js'
@@ -15,14 +16,26 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const WIND = ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'], ABBR = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 const cap = t => t[0].toUpperCase() + t.slice(1), touch = () => matchMedia('(pointer: coarse)').matches
 const wind = (az, a = WIND) => a[Math.round(az / 45) % 8]
-const clock = j => new Date(E.msOf(j)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+const clock = j => at(E.msOf(j))
 const plain = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[’'ʻ`*]/g, '')
+
+// what people call things, besides the names in the catalogues
+const ALSO = { polaris: 'North Star, Pole Star', alphacen: 'Alpha Centauri, Toliman', sirius: 'Dog Star', pleiades: 'Seven Sisters, Subaru, Matariki', beehive: 'Praesepe', venus: 'Evening Star, Morning Star', sgra: 'Milky Way centre, galactic center', algol: 'Demon Star', tcrb: 'Blaze Star', vanmaanen: 'white dwarf', sun: 'Sol', moon: 'Luna' }
+const SHAPE = { 'Ursa Major': 'Big Dipper, Plough, Great Bear', 'Ursa Minor': 'Little Dipper, Little Bear', Crux: 'Southern Cross', Cygnus: 'Northern Cross, Swan', Pegasus: 'Great Square', Sagittarius: 'Teapot', Orion: 'Orion’s Belt' }
+const GREEK = Object.fromEntries('α alpha β beta γ gamma δ delta ε epsilon ζ zeta η eta θ theta ι iota κ kappa λ lambda μ mu ν nu ξ xi ο omicron π pi ρ rho σ sigma τ tau υ upsilon φ phi χ chi ψ psi ω omega'.split(' ').reduce((a, v, i) => (i % 2 ? a.at(-1).push(v) : a.push([v]), a), []))
+const spell = t => /[α-ω]/.test(t) ? t.replace(/[α-ω]/g, c => GREEK[c] ?? c).replace(/[¹²³⁴⁵⁶⁷⁸⁹⁰]/g, '') : ''
+/** how many letters apart two words are, counting a swapped pair as one; gives up past 2 */
+export const typos = (a, b) => {
+  if (Math.abs(a.length - b.length) > 2) return 9; let p = [], q = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) { const r = [i]; for (let j = 1; j <= b.length; j++) { r[j] = Math.min(q[j] + 1, r[j - 1] + 1, q[j - 1] + (a[i - 1] !== b[j - 1])); if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) r[j] = Math.min(r[j], p[j - 2] + 1) } p = q; q = r }
+  return q[b.length]
+}
 
 const far = o => o.ly && o.lyKnown !== false ? shortDist(o.ly) : 'distance unknown'
 export class UI {
   constructor(C) {
     this.C = C; this.sheet = $('#sheet'); this.body = this.sheet.querySelector('.body'); this.jobs = []; this.pics = new Map(); this.kind = ''; this.cat = ''; this.q = ''
-    C.list.forEach(o => { o.key = plain([o.name, ...(o.alt ?? []), o.cons !== undefined ? '' : ''].join(' ').replace(/\b(NGC|IC|M) (\d+)/g, '$1 $2 $1$2')) })
+    C.list.forEach(o => { o.key = plain([o.name, ...(o.alt ?? []), ...(o.alt ?? []).concat(o.name).map(spell), ALSO[o.id] ?? '', o.cons !== undefined ? SHAPE[o.name] ?? '' : ''].filter(Boolean).join(' ').replace(/\b(NGC|IC|M) (\d+)/g, '$1 $2 $1$2')) })
     const lab = { search: 'Search', tonight: 'See now', journeys: 'Journeys', view: 'View' }
     document.querySelectorAll('#dock [data-p]').forEach(b => { b.innerHTML = `${I[b.dataset.p]}<span>${lab[b.dataset.p]}</span>`; b.onclick = () => this.panel(b.dataset.p) })
     $('#where').prepend(el('span', 'ic', I.time)); $('#where').onclick = () => this.panel('time'); $('#now').onclick = () => A.glideTo(Date.now(), true)
@@ -30,8 +43,26 @@ export class UI {
     $('#chip').onclick = () => S.near && A.open(S.near); $('#guide button').onclick = () => { const f = this.bannerFn; this.bannerFn = null; S.guide = null; this.guide(null); f?.() }
     $('#x').innerHTML = I.close; $('#x').onclick = () => this.closeSheet()
     $('#motion').hidden = !touch(); $('#dock').classList.toggle('four', !touch()); $('#motion').onclick = () => S.mode === 'motion' ? A.freeLook() : A.followPhone(); this.motion()
-    this.initRail(); this.initSheet(); addEventListener('popstate', () => { if (this.pushed) { this.pushed = false; this.closeSheet(true) } })
+    this.initRail(); this.initSheet(); addEventListener('popstate', () => {
+      if (this.leaving) { this.leaving = false; if (this.kind) this.push(); return } // our own step back; a sheet opened meanwhile needs its entry again
+      if (this.pushed) { this.pushed = false; this.closeSheet(true) }
+    })
   }
+  push() { if (!this.pushed && !this.leaving) { history.pushState({ sheet: 1 }, ''); this.pushed = true } }
+  /** Fill in what the city list can tell us: a better first guess at the place, or the hours a chosen city keeps. */
+  async settle() {
+    const L = S.loc; if (!L.rough && !(L.manual && L.tz === undefined)) return; const c = await this.cities(); if (!c || S.loc !== L) return
+    if (!L.rough) return A.setLocation(L.lat, L.lon, false, { name: L.name, manual: true, tz: this.zoneAt(L.lat, L.lon) })
+    const same = z => { try { return new Intl.DateTimeFormat('en', { timeZone: z }).resolvedOptions().timeZone } catch { return z } }, mine = same(Intl.DateTimeFormat().resolvedOptions().timeZone), tried = new Map(), r = c.find(r => { if (!tried.has(r[5])) tried.set(r[5], same(r[5]) === mine); return tried.get(r[5]) }); if (r) A.setLocation(r[2], r[3], true, {})
+  }
+  /** Time zone for bare coordinates: undefined (the phone's own) when it is about as near as any, else the nearest city's, else whole hours by longitude. */
+  zoneAt(lat, lon) {
+    let b = 900, z = '', own = 1e9; const k = Math.cos(lat * Math.PI / 180), y = new Date().getFullYear(), at = [Date.UTC(y, 0, 15), Date.UTC(y, 6, 15)], mine = new Map()
+    for (const r of this.cityList ?? []) { const d = Math.hypot(r[2] - lat, (((r[3] - lon + 540) % 360) - 180) * k) * 111; if (d > 900) continue; if (!mine.has(r[5])) mine.set(r[5], at.every(t => offset(t, r[5]) === offset(t, null))); if (mine.get(r[5])) own = Math.min(own, d); if (d < b) { b = d; z = r[5] } }
+    if (z) return own <= b * 2.5 ? undefined : z; const h = Math.round(lon / 15); return `Etc/GMT${h > 0 ? '-' : '+'}${Math.abs(h)}`
+  }
+  /** says whose clock it is when that is not the phone's */
+  whose() { return abroad(S.t) ? S.loc.name ? `${S.loc.name} time` : 'local time there' : '' }
   // ------------------------------------------------------------ small live parts
   motion() { const m = $('#motion'), on = S.mode === 'motion'; m.innerHTML = `<i>${I.compass}</i><span>${on ? 'Following' : 'Follow'}</span>`; m.setAttribute('aria-pressed', on); m.setAttribute('aria-label', on ? 'Following your phone. Tap to explore by touch' : 'Follow your phone') }
   async camera() { const on = await A.toggleCamera(); $('#btn-cam').setAttribute('aria-pressed', on); return on }
@@ -65,11 +96,12 @@ export class UI {
   frame(now) {
     if (now - (this.at ?? 0) > 180) {
       this.at = now; const v = A.viewENU(), az = (Math.atan2(v[0], v[1]) * 180 / Math.PI + 360) % 360, al = Math.round(Math.asin(clamp(v[2], -1, 1)) * 180 / Math.PI)
-      $('#heading b').textContent = cap(wind(az)); $('#heading span').textContent = al < -2 ? 'below horizon' : `${Math.max(0, al)}° up`; const d = new Date(S.t)
-      $('#clock').textContent = S.live ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleString([], { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' }); document.body.classList.toggle('away', !S.live); $('#now').hidden = S.live
+      $('#heading b').textContent = cap(wind(az)); $('#heading span').textContent = al < -2 ? 'below horizon' : `${Math.max(0, al)}° up`
+      const c = S.live ? at(S.t) : say(S.t, { month: 'short', day: 'numeric', ...(wall(S.t).getUTCFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' }), city = S.live && abroad(S.t) ? S.loc.name || 'there' : ''; if (c + city !== this.said) { this.said = c + city; $('#clock').innerHTML = `${esc(c)}${city ? `<small>${esc(city)}</small>` : ''}` } document.body.classList.toggle('away', !S.live); $('#now').hidden = S.live
       if (S.ready) this.hint(now)
       this.markPill(); if (this.railJobs.length && S.ready && !S.hero && !S.fly && !S.sweep && !this.jobs.length) this.jobs.push(this.railJobs.shift())
       if (this.kind === 'time') this.drawTime()
+      if (this.kind === 'tonight' && this.seenFrom !== `${S.loc.lat.toFixed(1)},${S.loc.lon.toFixed(1)}`) this.tonight() // the place arrived while the list was open
       if (this.kind === 'detail' && S.sel && now - (this.nowAt ?? 0) > 2000) { this.nowAt = now; this.liveNow() }
     }
     if (this.jobs.length && !S.hero && !S.fly) { const [o, c, cb, opt] = this.jobs.shift(); if (cb || c.isConnected) { A.thumb(o, c, opt); if (c.width > 1 && !opt) { this.pics.set(o.id, c); if (this.pics.size > 140) this.pics.delete(this.pics.keys().next().value) } cb?.(c) } }
@@ -152,6 +184,7 @@ export class UI {
     const end = tap => { if (!on) return; on = false; s.style.transition = ''; s.style.transform = ''; const v = dy / Math.max(1, performance.now() - t0), det = this.kind === 'detail'
       if (dy > 110 || (v > .55 && dy > 24)) { if (det && s.classList.contains('tall') && dy < 260 && v < 1.2) s.classList.remove('tall'); else this.closeSheet() } else if (det && dy < -30) s.classList.add('tall'); else if (tap && Math.abs(dy) < 5) { if (det) s.classList.toggle('tall'); else this.closeSheet() } }
     g.onpointerdown = e => { g.setPointerCapture(e.pointerId); start(e.clientY) }; g.onpointermove = e => move(e.clientY); g.onpointerup = () => end(true); g.onpointercancel = () => end(false); g.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') this.closeSheet() }
+    this.body.addEventListener('scroll', () => s.classList.toggle('scrolled', this.body.scrollTop > 4), { passive: true })
     // the content drags the sheet too: down from its top edge to dismiss, up to open a short sheet fully
     const b = this.body; let a = null
     b.addEventListener('touchstart', e => { a = e.touches.length === 1 && !e.target.closest('#ribbon,input,.cats') ? [e.touches[0].clientX, e.touches[0].clientY, b.scrollTop] : null }, { passive: true })
@@ -163,13 +196,15 @@ export class UI {
   isOpen() { return !!this.kind }
   sheetHeight() { return this.kind ? this.sheet.offsetHeight : 0 }
   show(kind, node, cls = '') {
-    this.kind = kind; this.body.replaceChildren(node); this.body.scrollTop = 0; this.sheet.className = `open ${cls}`; this.sheet.inert = false; this.sheet.setAttribute('aria-hidden', 'false'); $('#chip').hidden = true; this.bannerFn = null; $('#guide').hidden = true; if (S.guide) S.guide = null; document.body.classList.add('sheeted')
-    if (!this.pushed) { history.pushState({ sheet: 1 }, ''); this.pushed = true }
+    this.kind = kind; this.body.replaceChildren(node); this.body.scrollTop = 0; this.sheet.className = `open ${cls}`; this.sheet.inert = false; this.sheet.setAttribute('aria-hidden', 'false'); this.sheet.setAttribute('aria-label', { search: 'Search', tonight: 'See now', journeys: 'Journeys', view: 'View', time: 'Time', place: 'Your place' }[kind] ?? S.sel?.name ?? 'Details')
+    if (!this.sheet.contains(document.activeElement)) { const a = document.activeElement; if (a !== document.body) this.opener = a; this.sheet.focus({ preventScroll: true }) }
+    $('#chip').hidden = true; this.bannerFn = null; $('#guide').hidden = true; if (S.guide) S.guide = null; document.body.classList.add('sheeted')
+    this.push()
     if (!(kind === 'detail')) { document.body.classList.remove('quiet'); S.quiet = false }
   }
   closeSheet(fromPop) {
-    if (!this.kind) return; const was = this.kind; this.kind = ''; this.sheet.classList.remove('open', 'tall'); document.body.classList.remove('sheeted'); this.sheet.inert = true; this.sheet.setAttribute('aria-hidden', 'true'); S.aligning = false; S.near = null; document.activeElement?.blur?.()
-    if (was === 'detail') A.close(); if (this.pushed && !fromPop) { this.pushed = false; history.back() }
+    if (!this.kind) return; const was = this.kind; this.kind = ''; this.sheet.classList.remove('open', 'tall', 'scrolled'); document.body.classList.remove('sheeted'); this.sheet.inert = true; this.sheet.setAttribute('aria-hidden', 'true'); S.aligning = false; S.near = null; document.activeElement?.blur?.(); if (this.opener?.isConnected) this.opener.focus({ preventScroll: true }); this.opener = null
+    if (was === 'detail') A.close(); if (this.pushed && !fromPop) { this.pushed = false; this.leaving = true; history.back() }
   }
   panel(p) { if (this.kind === p) return this.closeSheet(); this[p]() }
 
@@ -193,7 +228,7 @@ export class UI {
         if (q) { const i = o.key.indexOf(q), k = plain(`${this.kindOf(o)} ${TYPES[o.type][0]}`); if (i === 0) s += 100 - o.key.length * .1; else if (i > 0 && o.key[i - 1] === ' ') s += 60; else if (i > 0) s += 30; else if (k.includes(q)) s += 10; else if (q.length > 2 && o.type === 'constellation' && plain(o.alt[0]).includes(q)) s += 40; else continue }
         out.push([s, o])
       }
-      out.sort((a, b) => b[0] - a[0]); list.replaceChildren(...out.slice(0, 60).map(x => this.row(x[1]))); if (!out.length) list.append(el('p', 'empty', `Nothing called “${esc(this.q)}”. Try a catalogue number such as M42 or NGC 7000.`)); this.body.scrollTop = 0
+      out.sort((a, b) => b[0] - a[0]); list.replaceChildren(...out.slice(0, 60).map(x => this.row(x[1]))); if (!out.length) { const near = q.length > 4 ? this.C.list.filter(o => o.prio > 0).map(o => [Math.min(...[plain(o.name), ...plain(o.name).split(' ')].map(w => typos(q, w))), o]).filter(x => x[0] <= (q.length > 6 ? 2 : 1)).sort((a, b) => a[0] - b[0] || b[1].prio - a[1].prio).slice(0, 4) : []; list.append(el('p', 'empty', `Nothing called “${esc(this.q)}”. ${near.length ? 'Did you mean one of these?' : 'Try a catalogue number such as M42 or NGC 7000.'}`), ...near.map(x => this.row(x[1]))) } this.body.scrollTop = 0
     }
     n.append(f, cats, list); this.show('search', n); fill(); if (matchMedia('(pointer: fine)').matches) inp.focus()
   }
@@ -246,7 +281,8 @@ export class UI {
   dirAt(o) { if (o.id === 'moon') return (t, f) => norm(E.moon(t + E.deltaT(t)).map((v, i) => v - f.pos[i])); if (o.id === 'sun') return t => norm(mul(E.helio('earth', t + E.deltaT(t)), -1)); const d = o.dir; return () => d }
   liveNow() {
     const o = S.sel ?? (this.kind === 'detail' ? null : null); if (!this.nowBox || !o) { if (this.nowBox && !o) this.nowBox.remove(); return }
-    const h = A.altAz(o.dir), up = h.alt > 0; this.rs ??= E.riseSet(this.dirAt(o), A.jd(), S.loc.lat, S.loc.lon, o.id === 'sun' ? -.833 : o.id === 'moon' ? .125 : -.567)
+    const h = A.altAz(o.dir), up = h.alt > 0; const moved = this.rs && (S.t < this.rsAt - 6e5 || S.t > this.rsAt + 36e5 || [this.rs.rise, this.rs.set].some(j => j && E.msOf(j) < S.t) || this.rsLoc !== S.loc); if (moved || !this.rs) { this.rs = null; this.rsAt = S.t; this.rsLoc = S.loc }
+    this.rs ??= E.riseSet(this.dirAt(o), A.jd(), S.loc.lat, S.loc.lon, o.id === 'sun' ? -.833 : o.id === 'moon' ? .125 : -.567)
     const r = this.rs, high = h.alt > 60 ? 'Almost overhead' : h.alt > 35 ? 'High' : h.alt > 12 ? 'Partway up' : 'Low'
     const next = r.always === 'down' ? 'It never rises from where you are.' : r.always === 'up' ? 'It never sets from where you are.' : up ? (r.set ? `Sets at ${clock(r.set)}.` : '') : r.rise ? `Rises at ${clock(r.rise)}.` : ''
     this.nowBox.innerHTML = `<p><b>${up ? `${high} in the ${wind(h.az)}, ${Math.round(h.alt)}° up.` : `Below the ${wind(h.az)}ern horizon right now.`}</b> ${next}</p><p>${this.seeing(o)}</p>`
@@ -255,6 +291,7 @@ export class UI {
     if (o.type === 'sun') return 'Never look at the Sun without a proper solar filter.'
     if (o.type === 'blackhole' && o.mag === undefined) return 'No telescope shows the black hole itself. Astra draws it far larger than it looks from here.'
     const m = o.mag; if (m === undefined) return o.type === 'neutron' || o.type === 'remnant' ? 'Seen mainly by radio and X-ray telescopes.' : 'Too faint or spread out for the eye alone.'
+    const sun = o.eph && o.type !== 'sun' ? sep(o.dir, A.ephem().sun.dir) : 180; if (o.type === 'moon' && sun < 9) return 'New Moon. It is too close to the Sun to see right now.'; if (sun < 11) return 'Too close to the Sun to see right now.'
     const x = o.arcmin > 8 ? m + 1.3 : m; return x < 3.5 ? 'Easy to see with your eyes alone, even from a city.' : x < 6 ? 'Visible to the naked eye under a dark sky.' : x < 9.5 ? 'Within reach of binoculars.' : x < 13.5 ? 'Needs a backyard telescope.' : x < 20 ? 'Needs a large telescope.' : 'Only the largest observatories can see it.'
   }
   alignTo(o) { this.closeSheet(); this.bannerFn = () => { const v = A.viewENU(), az = Math.atan2(v[0], v[1]) * 180 / Math.PI; A.motion.user += angDiff(A.altAz(o.dir).az, az); A.toast('Lined up.') }; this.guide(o.name, 'Aim the ring at the real one') }
@@ -265,30 +302,31 @@ export class UI {
   events(n, ms) {
     const C = this.C, now = E.jdOf(ms), f = E.observerFrame(now, S.loc.lat, S.loc.lon), ss = E.solarSystem(now, f.pos), altAt = d => E.altitude(d, f.up), azAt = d => (Math.atan2(dot(d, f.east), dot(d, f.north)) * 180 / Math.PI + 360) % 360
     const ev = [], names = ['moon', 'mercury', 'venus', 'mars', 'jupiter', 'saturn']; for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) { const s = sep(ss[names[i]].dir, ss[names[j]].dir); if (s < 6 && altAt(ss[names[i]].dir) > 0) ev.push([`${C.byId.get(names[i]).name} and ${C.byId.get(names[j]).name} are close together`, `Only ${s.toFixed(1)}° apart in the ${wind(azAt(ss[names[i]].dir))}.`, C.byId.get(names[j])]) }
-    const d = new Date(ms), doy = (mo, da) => mo * 31 + da, td = doy(d.getMonth() + 1, d.getDate())
+    const d = new Date(wall(ms).toISOString().slice(0, 19)), doy = (mo, da) => mo * 31 + da, td = doy(d.getMonth() + 1, d.getDate())
     for (const s of C.showers) { const a = doy(...s.from), b = doy(...s.to), wrap = a > b; if (wrap ? td >= a || td <= b : td >= a && td <= b) { const pk = new Date(d.getFullYear() + (wrap && td >= a && s.peak[0] < 6 ? 1 : 0), s.peak[0] - 1, s.peak[1]), dd = Math.round((pk - d) / 864e5); ev.push([`${s.name} meteor shower`, `${dd > 1 ? `Peaks in ${dd} days` : dd >= -1 ? 'Peaking now' : 'Past its peak'}, up to ${s.rate} an hour. From ${s.src}.`, { shower: s }]) } }
-    if (ev.length) { n.append(el('h3', '', 'Also happening')); for (const [a, b, o] of ev) { const r = el('button', 'row', `<span class="ph">${I.tonight}</span><span><b>${a}</b><small>${b}</small></span>`); r.onclick = () => { if (o.shower) { const w = { dir: o.shower.dir, name: o.shower.name, t: .1, prio: 9 }; this.closeSheet(); if (S.mode === 'motion') return A.guideTo(w); A.flyTo(w, 60); A.toast(`${o.shower.name} seem to stream from here.`); setTimeout(() => { S.follow = null }, 2500) } else A.open(o) }; n.append(r) } }
+    if (ev.length) { n.append(el('h3', '', 'Also happening')); for (const [a, b, o] of ev) { const r = el('button', 'row', `<span class="ph">${I.tonight}</span><span><b>${a}</b><small>${b}</small></span>`); r.onclick = () => { if (o.shower) { const w = { dir: o.shower.dir, name: o.shower.name, t: .1, prio: 9 }; this.closeSheet(); if (S.mode === 'motion') return A.guideTo(w); A.flyTo(w, 60); A.letGo(w, 2500); A.toast(`${o.shower.name} seem to stream from here.`) } else A.open(o) }; n.append(r) } }
   }
   // ------------------------------------------------------------ time
   time() {
-    const n = el('div', '', `<div class="tnow"><strong></strong><span></span></div><div id="ribbon" role="slider" tabindex="0" aria-label="Drag to change the time" aria-valuenow="0"><canvas></canvas></div>`), jumps = el('div', 'jumps')
-    const sun = E.riseSet(this.dirAt(this.C.byId.get('sun')), A.jd(), S.loc.lat, S.loc.lon, -.833), mid = new Date(S.t); mid.setHours(24, 0, 0, 0)
-    const J = [['Now', null], sun.set && ['Sunset', E.msOf(sun.set)], sun.set && ['Nightfall', E.msOf(sun.set) + 85 * 6e4], ['Midnight', +mid], sun.rise && ['Sunrise', E.msOf(sun.rise)]].filter(Boolean)
+    const n = el('div', '', `<div class="tnow"><strong></strong><span></span></div><p class="whose" hidden></p><div id="ribbon" role="slider" tabindex="0" aria-label="Drag to change the time" aria-valuenow="0"><canvas></canvas></div>`), jumps = el('div', 'jumps')
+    const sun = E.riseSet(this.dirAt(this.C.byId.get('sun')), A.jd(), S.loc.lat, S.loc.lon, -.833), mid = nextMidnight(S.t)
+    const J = [['Now', null], sun.set && ['Sunset', E.msOf(sun.set)], sun.set && ['Nightfall', E.msOf(sun.set) + 85 * 6e4], ['Midnight', mid], sun.rise && ['Sunrise', E.msOf(sun.rise)]].filter(Boolean)
     J.sort((a, b) => (a[1] ?? 0) - (b[1] ?? 0)).forEach(([l, t]) => { const b = el('button', '', l); b.onclick = () => A.glideTo(t ?? Date.now(), t === null); jumps.append(b) })
     const seg = el('div', 'seg'); [['Paused', 0], ['1 min/s', 60], ['1 hr/s', 3600], ['1 day/s', 86400]].forEach(([l, r]) => { const b = el('button', '', l); b.onclick = () => { S.glide = null; S.live = false; S.rate = r; this.drawTime() }; b.dataset.r = r; seg.append(b) })
-    const w = el('div', 'when', '<input type="datetime-local" aria-label="Jump to a date and time">'), i = w.firstElementChild; i.onchange = () => { const t = new Date(i.value); if (!isNaN(t)) A.glideTo(+t) }; i.value = new Date(S.t - new Date(S.t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16)
+    const w = el('div', 'when', '<input type="datetime-local" min="1000-01-01T00:00" max="2999-12-31T23:59" aria-label="Jump to a date and time">'), i = w.firstElementChild; i.onchange = () => { const t = Date.parse(`${i.value}Z`), y = parseInt(i.value); if (isNaN(t)) return; if (y < 1000 || y > 2999) return A.toast('Astra covers the years 1000 to 2999.'); A.glideTo(fromWall(t)) }
     n.append(jumps, el('h3', '', 'Let time run'), seg, el('h3', '', 'Pick a date'), w); this.show('time', n, 'time')
     const r = n.querySelector('#ribbon'); let x = null; r.onpointerdown = e => { x = e.clientX; r.setPointerCapture(e.pointerId); S.glide = null; S.live = false; S.rate = 0 }; r.onpointermove = e => { if (x === null) return; A.setTime(S.t - (e.clientX - x) * 9e4); x = e.clientX; this.drawTime() }; r.onpointerup = r.onpointercancel = () => { x = null; S.near = null }
-    r.onkeydown = e => { const d = { ArrowLeft: -10, ArrowRight: 10, PageUp: 60, PageDown: -60 }[e.key]; if (d) { S.rate = 0; A.setTime(S.t + d * 6e4); S.rate = 0; this.drawTime() } }; this.drawTime()
+    r.onkeydown = e => { const d = { ArrowLeft: -10, ArrowRight: 10, PageUp: 60, PageDown: -60 }[e.key]; if (d) { e.preventDefault(); S.glide = null; A.setTime(S.t + d * 6e4); S.rate = 0; this.drawTime() } }; this.drawTime()
   }
   drawTime() {
-    const s = this.body.querySelector('.tnow'); if (!s) return; const d = new Date(S.t); s.children[0].textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); s.children[1].textContent = d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+    const s = this.body.querySelector('.tnow'); if (!s) return; s.children[0].textContent = at(S.t); s.children[1].textContent = say(S.t, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); const who = this.body.querySelector('.whose'), w0 = this.whose(); who.hidden = !w0; who.textContent = w0 && cap(w0)
+    const inp = this.body.querySelector('.when input'), v = wall(S.t).toISOString().slice(0, 16); if (document.activeElement !== inp && inp.value !== v) inp.value = v
     this.body.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', !S.live && !S.glide && +b.dataset.r === S.rate))
     const c = this.body.querySelector('#ribbon canvas'), w = c.clientWidth, h = c.clientHeight, k = 2; if (c.width !== w * k) { c.width = w * k; c.height = h * k } const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, 0, 0); const px = 9e4, T = x => S.t + (x - w / 2) * px
     // the strip is painted with real daylight, twilight and night
     const gr = g.createLinearGradient(0, 0, w, 0), N = 36; for (let i = 0; i <= N; i++) { const j = E.jdOf(T(i / N * w)), f = E.observerFrame(j, S.loc.lat, S.loc.lon), a = E.altitude(norm(mul(E.helio('earth', j), -1)), f.up), day = smooth(-2, 10, a), dusk = Math.exp(-(((a + 3) / 6) ** 2)); gr.addColorStop(i / N, `rgb(${Math.round(16 + 62 * day + 170 * dusk)},${Math.round(22 + 108 * day + 74 * dusk)},${Math.round(44 + 142 * day + 26 * dusk)})`) }
-    g.fillStyle = gr; g.fillRect(0, 0, w, h); g.fillStyle = 'rgba(244,239,228,.9)'; g.textAlign = 'center'; g.font = '500 13px Figtree'; const hr = 36e5, t0 = Math.floor(T(0) / hr) * hr
-    for (let t = t0; t < T(w); t += hr) { const D = new Date(t), H = D.getHours(), x = w / 2 + (t - S.t) / px; g.globalAlpha = H % 3 ? .4 : .9; g.fillRect(x, h - (H % 3 ? 9 : 16), 1.2, 20); if (H % 3 === 0) g.fillText(H ? D.toLocaleTimeString([], { hour: 'numeric' }) : D.toLocaleDateString([], { weekday: 'short', day: 'numeric' }), x, 26) } g.globalAlpha = 1; g.fillStyle = '#fff'; g.fillRect(w / 2 - 1, 0, 2, h)
+    g.fillStyle = gr; g.fillRect(0, 0, w, h); g.fillStyle = 'rgba(244,239,228,.9)'; g.textAlign = 'center'; g.font = '500 13px Figtree'; const hr = 36e5, t0 = nextHour(T(0)) - hr
+    for (let t = t0; t < T(w); t += hr) { const H = wall(t).getUTCHours(), x = w / 2 + (t - S.t) / px; g.globalAlpha = H % 3 ? .4 : .9; g.fillRect(x, h - (H % 3 ? 9 : 16), 1.2, 20); if (H % 3 === 0) g.fillText(H ? say(t, { hour: 'numeric' }) : say(t, { weekday: 'short', day: 'numeric' }), x, 26) } g.globalAlpha = 1; g.fillStyle = '#fff'; g.fillRect(w / 2 - 1, 0, 2, h)
   }
 
   // ------------------------------------------------------------ view and settings
@@ -313,15 +351,15 @@ export class UI {
     const done = t => { this.closeSheet(); A.toast(`This is the sky over ${t}.`) }
     gps.onclick = async () => { gps.disabled = true; const ok = await A.locate(); gps.disabled = false; if (ok) { await this.namePlace(); done(S.loc.name || 'you') } else A.toast('Location is blocked. Search for your city instead, or allow access in your browser settings.') }
     n.append(gps, f, list); this.show('place', n); const c = await this.cities(); if (!c) { list.append(el('p', 'empty', 'The city list did not load. Check your connection.')); return }
-    const row = r => { const b = el('button', 'city', `<b>${esc(r[0])}</b><small>${esc(r[1])}</small>`); b.onclick = () => { A.setLocation(r[2], r[3], false, { name: r[0], manual: true }); done(r[0]) }; return b }
+    const row = r => { const b = el('button', 'city', `<b>${esc(r[0])}</b><small>${esc(r[1])}</small>`); b.onclick = () => { A.setLocation(r[2], r[3], false, { name: r[0], manual: true, tz: r[5] }); done(r[0]) }; return b }
     const fill = () => { const q = plain(inp.value.trim()), hit = q ? c.filter(r => plain(r[0]).startsWith(q)).concat(c.filter(r => plain(r[0]).includes(` ${q}`) || (q.length > 3 && plain(r[1]) === q))).slice(0, 24) : []; list.replaceChildren(...hit.map(row)); if (!q) { const k = Math.cos(S.loc.lat * Math.PI / 180), near = r => Math.hypot(r[2] - S.loc.lat, (((r[3] - S.loc.lon + 540) % 360) - 180) * k); if (!S.loc.rough) list.append(el('h3', '', 'Nearby'), ...[...c].sort((a, b) => near(a) - near(b)).slice(0, 5).map(row)) } if (q && !hit.length) list.append(el('p', 'empty', 'No city by that name. Try the nearest larger one, or type coordinates such as 40.7, -74.0.')) }
-    inp.oninput = () => { const m = inp.value.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/); if (m && Math.abs(m[1]) <= 90 && Math.abs(m[2]) <= 180) { const b = el('button', 'city', `<b>${esc(m[1])}, ${esc(m[2])}</b><small>Latitude, longitude</small>`); b.onclick = () => { A.setLocation(+m[1], +m[2], false, { manual: true }); done('that spot') }; list.replaceChildren(b) } else fill() }; fill()
+    inp.oninput = () => { const m = inp.value.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/); if (m && Math.abs(m[1]) <= 90 && Math.abs(m[2]) <= 180) { const b = el('button', 'city', `<b>${esc(m[1])}, ${esc(m[2])}</b><small>Latitude, longitude</small>`); b.onclick = () => { A.setLocation(+m[1], +m[2], false, { manual: true, tz: this.zoneAt(+m[1], +m[2]) }); done('that spot') }; list.replaceChildren(b) } else fill() }; fill()
   }
 
   // ------------------------------------------------------------ pictures
   async shoot() { const b = await A.capture(); this.give(b, `astra-${new Date(S.t).toISOString().slice(0, 16).replace(':', '')}.jpg`, 'The sky above me, from Astra') }
   async share(o) {
-    const b = await A.capture(), url = `${location.origin}${location.pathname}?o=${encodeURIComponent(o.id)}`; this.give(b, `${plain(o.name).replace(/\W+/g, '-')}.jpg`, `${o.name}, ${dist(o.ly)} away`, url)
+    const b = await A.capture(), url = `${location.origin}${location.pathname}?o=${encodeURIComponent(o.id)}`; this.give(b, `${plain(o.name).replace(/\W+/g, '-')}.jpg`, o.ly && o.lyKnown !== false ? `${o.name}, ${o.lyEst ? 'about ' : ''}${dist(o.ly)} away` : `${o.name}, seen in Astra`, url)
   }
   async give(b, name, text, url) {
     const f = new File([b], name, { type: 'image/jpeg' }); if (navigator.canShare?.({ files: [f] }) && matchMedia('(pointer: coarse)').matches) { try { await navigator.share({ files: [f], text: url ? `${text}\n${url}` : text }) } catch (e) { if (e.name !== 'AbortError') A.toast('Sharing did not work. Take a screenshot instead.') } return }
