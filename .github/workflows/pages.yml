@@ -1,7 +1,7 @@
 name: Publish Astra
 on:
   push:
-    branches: [main, claude/gifted-galileo-q6s2rh]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
