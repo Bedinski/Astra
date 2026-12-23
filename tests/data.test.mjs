@@ -18,3 +18,13 @@ test('every file the offline cache lists exists', () => {
   for (const f of FILES) assert(f === './' || existsSync(new URL(`../${f}`, import.meta.url)), f)
   for (const f of read('index.html').toString().matchAll(/(?:href|src)="((?!https?:|data:)[^"]+)"/g)) assert(existsSync(new URL(`../${f[1]}`, import.meta.url)), f[1])
 })
+
+test('the slider gives landmarks equal room and still maps both ways', async () => {
+  const { LANDMARKS, slot, toDepth, toSlider } = await import('../js/rail.js'), { railT } = await import('../js/depth.js'), { OBJECTS } = await import('../js/objects.js')
+  const AU = 1 / 63241.077, near = { moon: 3.9e-8, sun: AU, jupiter: 5.2 * AU, saturn: 9.5 * AU, sirius: 8.6, polaris: 433 }
+  for (const list of [LANDMARKS, LANDMARKS.filter(l => l[2])]) {
+    const ts = list.map(l => { const ly = near[l[0]] ?? OBJECTS.find(o => o.id === l[0])?.ly; assert.ok(ly, l[0]); return railT(ly) })
+    ts.forEach((t, i) => { assert.ok(!i || t > ts[i - 1] + .01, `${list[i][0]} is out of order`); assert.ok(Math.abs(toDepth(ts, slot(i, ts.length)) - t) < 1e-9) })
+    for (let u = 0; u <= 1; u += .01) assert.ok(Math.abs(toSlider(ts, toDepth(ts, u)) - u) < 1e-6)
+  }
+})

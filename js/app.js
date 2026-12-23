@@ -197,7 +197,7 @@ function overlay(now, dt) {
   }
   if (best !== S.near) { S.near = best; ui.chip(S.guide ? null : best); if (best && S.mode === 'motion' && best.prio > 6) navigator.vibrate?.(8) }
   cand.sort((a, b) => b[0] - a[0])
-  cx.globalAlpha = vis; const boxes = [[W - 62, H * .22, W, H * .76], [0, 0, W, 60], [0, H - 96, W, H], ...(S.guide ? [[W / 2 - 78, H / 2 - 78, W / 2 + 78, H / 2 + 78]] : []), ...((S.near || S.guide) && !S.quiet ? [ui.chipBox()] : []), ...discs], live = new Set(), max = (W > 700 ? 60 : 30) * (S.focus.on > .5 ? .45 : 1)
+  cx.globalAlpha = vis; const boxes = [[W - 62, H * .18, W, H * .79], ...(S.near ? [[ret[0] - 22, ret[1] - 22, ret[0] + 22, ret[1] + 22]] : []), [0, 0, W, 60], [0, H - 96, W, H], ...(S.guide ? [[W / 2 - 78, H / 2 - 78, W / 2 + 78, H / 2 + 78]] : []), ...((S.near || S.guide) && !S.quiet ? [ui.chipBox()] : []), ...ui.markBox(), ...discs], live = new Set(), max = (W > 700 ? 60 : 30) * (S.focus.on > .5 ? .45 : 1)
   if (S.show.names) for (const [, o, p] of cand) {
     if (live.size > max) break
     const main = o.prio >= 7, two = S.focus.on > .5 && o.ly, q = plate(o.name, main ? 17 : 15, main ? 650 : 550, inkFor(o.t, main)), old = fades.get(o), gap = standOff(o, o === S.near && bs < 40)
@@ -206,7 +206,7 @@ function overlay(now, dt) {
     if (!side) continue
     live.add(o); if (old) { if (old.side !== side) { old.side = side; old.a = 0; old.gap = gap } old.to = gap } else fades.set(o, { a: 0, side, gap, to: gap })
   }
-  for (const [q, x, y, on] of cons) { const b = [x - 4, y - 11, x + q.w + 4, y + 11]; if (!boxes.some((c, i) => i > 0 && b[0] < c[2] && b[2] > c[0] && b[1] < c[3] && b[3] > c[1])) stamp(q, x, y, (on ? .95 : .62) * vis) }
+  for (const [q, x, y, on] of cons) { const b = [x - 4, y - 11, x + q.w + 4, y + 11]; if (!boxes.some(c => b[0] < c[2] && b[2] > c[0] && b[1] < c[3] && b[3] > c[1])) stamp(q, x, y, (on ? .95 : .62) * vis) }
   for (const [o, f] of fades) {
     f.a += ((live.has(o) ? 1 : 0) - f.a) * (1 - Math.exp(-dt * 9)); if (f.a < .02 && !live.has(o)) { fades.delete(o); continue }
     f.gap += (f.to - f.gap) * (1 - Math.exp(-dt * 12)); const p = project(o.shown ?? o.dir); if (!p) continue

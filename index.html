@@ -35,8 +35,9 @@
   </header>
 
   <div id="rail" role="slider" tabindex="0" aria-label="Depth: distance layer to focus on" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-valuetext="All distances">
-    <div class="track"></div><div class="ticks"></div><div class="thumb"><i></i><b></b></div><span class="end e-far">Far</span><span class="end e-near">Near</span>
+    <div class="track"></div><div class="thumb"><i></i><b></b></div><div class="marks" aria-hidden="true"></div><span class="end e-far">Far</span><span class="end e-near">Near</span>
   </div>
+  <button id="mark" hidden></button>
   <button id="rail-all" class="pill" hidden>Show all</button>
   <div id="depth" aria-live="polite"><div class="d-layer"></div><div class="d-dist"></div><div class="d-then"></div></div>
 

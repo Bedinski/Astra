@@ -3,7 +3,8 @@ import * as E from './astro/ephem.js'
 import { S, store } from './state.js'
 import { I } from './icons.js'
 import { TYPES, CATEGORIES } from './catalog.js'
-import { LAYERS, layerOf, lyAt, railT, depthColor, dist, shortDist, km, lightLeft, num } from './depth.js'
+import { layerOf, lyAt, railT, depthColor, dist, shortDist, km, lightLeft, num } from './depth.js'
+import { LANDMARKS, slot, toDepth, toSlider } from './rail.js'
 import { JOURNEYS } from './objects.js'
 import { clamp, sep, norm, mul, dot, cross, smooth, angDiff, lerp } from './astro/math.js'
 
@@ -50,13 +51,13 @@ export class UI {
   align() { this.closeSheet(); S.guide = null; S.aligning = true; this.bannerFn = () => { S.aligning = false; A.toast('Lined up.') }; this.guide('Line up the sky', 'Drag sideways until it matches') }
   /** Three things worth knowing, each shown once, at the moment it is useful. */
   hint(now) {
-    const h = $('#hint'), hide = () => { h.className = ''; this.hAt = now; this.hOn = null }
+    const h = $('#hint'), hide = () => { h.classList.remove('on'); this.hAt = now; this.hOn = null }
     if (this.hOn) { if (this.isOpen() || S.guide || now - this.hOn.at > 7000 || this.hOn.done()) hide(); return }
-    if (this.isOpen() || S.guide || S.sweep || S.fly || S.quiet || this.bannerFn || $('#toast').classList.contains('on') || now - (this.hAt ??= now) < 2600) return
+    if (this.isOpen() || this.railEl.classList.contains('open') || !$('#mark').hidden || S.guide || S.sweep || S.fly || S.quiet || this.bannerFn || $('#toast').classList.contains('on') || now - (this.hAt ??= now) < 2600) return
     const seen = store.get('hints', []), f0 = S.fov, d0 = S.focus.to, all = [
       ['tap', () => !$('#chip').hidden, 'Tap the name to see it up close', 'below', () => $('#chip').hidden],
-      ['depth', () => seen.includes('tap'), 'Slide to travel through distance', 'beside', () => S.focus.to !== d0],
-      ['zoom', () => seen.includes('depth') && touch(), 'Pinch to zoom in', 'below', () => Math.abs(S.fov - f0) > 4]]
+      ['marks', () => seen.includes('tap'), 'Touch a picture to travel there', 'beside', () => S.focus.to !== d0],
+      ['zoom', () => seen.includes('marks') && touch(), 'Pinch to zoom in', 'below', () => Math.abs(S.fov - f0) > 4]]
     const n = all.find(x => !seen.includes(x[0]) && x[1]()); if (!n) return
     store.set('hints', [...seen, n[0]]); h.textContent = n[2]; h.className = `on ${n[3]}`; this.hOn = { at: now, done: n[4] }
   }
@@ -66,6 +67,7 @@ export class UI {
       $('#heading b').textContent = cap(wind(az)); $('#heading span').textContent = al < -2 ? 'below horizon' : `${Math.max(0, al)}° up`; const d = new Date(S.t)
       $('#clock').textContent = S.live ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleString([], { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' }); document.body.classList.toggle('away', !S.live); $('#now').hidden = S.live
       if (S.ready) this.hint(now)
+      this.markPill(); if (this.railJobs.length && S.ready && !S.hero && !S.fly && !S.sweep && !this.jobs.length) this.jobs.push(this.railJobs.shift())
       if (this.kind === 'time') this.drawTime()
       if (this.kind === 'detail' && S.sel && now - (this.nowAt ?? 0) > 2000) { this.nowAt = now; this.liveNow() }
     }
@@ -81,24 +83,63 @@ export class UI {
 
   // ------------------------------------------------------------ depth rail
   initRail() {
-    const r = this.railEl = $('#rail'), tk = r.querySelector('.ticks')
-    LAYERS.forEach(l => { const i = el('i'); i.style.bottom = `${l.t * 100}%`; tk.append(i) })
-    let on = false
-    const set = e => { const b = r.querySelector('.track').getBoundingClientRect(); let t = clamp((b.bottom - e.clientY) / b.height); const s = LAYERS.find(l => Math.abs(l.t - t) < .012); if (s) { if (this.snap !== s) navigator.vibrate?.(6); t = s.t } this.snap = s; A.focusDepth(t); this.readout(true) }
-    r.onpointerdown = e => { S.sweep = false; on = true; r.setPointerCapture(e.pointerId); r.classList.add('drag'); set(e) }
-    r.onpointermove = e => on && set(e); r.onpointerup = r.onpointercancel = () => { on = false; r.classList.remove('drag'); clearTimeout(this.rt); this.rt = setTimeout(() => this.readout(false), 1500) }
-    r.onkeydown = e => { const d = { ArrowUp: .02, ArrowRight: .02, ArrowDown: -.02, ArrowLeft: -.02, PageUp: .15, PageDown: -.15 }[e.key]; if (!d) { if (e.key === 'Escape') A.focusDepth(S.focus.to, false); return } e.preventDefault(); A.focusDepth(S.focus.to + d); this.readout(true); clearTimeout(this.rt); this.rt = setTimeout(() => this.readout(false), 1500) }
-    $('#rail-all').onclick = () => { S.sweep = false; A.focusDepth(S.focus.to, false); this.readout(false) }; this.rail()
+    const r = this.railEl = $('#rail'), track = r.querySelector('.track'); let down = null
+    const at = e => { const b = track.getBoundingClientRect(); return [clamp((b.bottom - e.clientY) / b.height), b.height] }
+    const move = (e, tap) => { // a touch lands on the nearest landmark; a drag runs free between them, with a light pull near each
+      const [u, h] = at(e), n = this.marks.length, i = clamp(Math.floor(u * n), 0, n - 1), hold = tap || Math.abs(u - slot(i, n)) * h < Math.min(8, h / n * .3)
+      const m = hold ? this.marks[i] : null; if (m && m !== this.mark) navigator.vibrate?.(6); A.focusDepth(m ? m.o.t : toDepth(this.depths(), u)); this.readout(true)
+    }
+    const up = e => { if (!down) return; const d = down; down = null; r.classList.remove('drag'); if (e.type === 'pointerup' && d.m && !d.moved) this.goMark(d.m); else this.linger() }
+    r.onpointerdown = e => {
+      S.sweep = false; clearTimeout(this.rt); r.setPointerCapture(e.pointerId); const b = r.classList.contains('open') && e.target.closest('.mk b')
+      down = { y: e.clientY, moved: false, m: b ? this.marks.find(m => m.el === b.parentNode) : null }; r.classList.add('drag'); this.railOpen(true); if (!down.m) move(e, true)
+    }
+    r.onpointermove = e => { if (!down) return; if (!down.moved && Math.abs(e.clientY - down.y) < 5) return; down.moved = true; move(e) }
+    r.onpointerup = r.onpointercancel = up
+    r.onkeydown = e => {
+      if (e.key === 'Escape') { this.railOpen(false); this.readout(false); return A.focusDepth(S.focus.to, false) }
+      if (e.key === 'Enter' && this.mark) { e.preventDefault(); return this.goMark(this.mark) }
+      const d = { ArrowUp: 1, ArrowRight: 1, PageUp: 1, ArrowDown: -1, ArrowLeft: -1, PageDown: -1 }[e.key], M = this.marks, t = S.focus.to; if (!d && e.key !== 'Home' && e.key !== 'End') return; e.preventDefault()
+      const m = e.key === 'Home' ? M[0] : e.key === 'End' ? M.at(-1) : d > 0 ? M.find(m => m.o.t > t + .001) ?? M.at(-1) : M.findLast(m => m.o.t < t - .001) ?? M[0]
+      S.sweep = false; A.focusDepth(m.o.t); this.railOpen(true); this.readout(true); this.linger()
+    }
+    $('#rail-all').onclick = () => { S.sweep = false; A.focusDepth(S.focus.to, false); this.railOpen(false); this.readout(false) }
+    $('#mark').onclick = () => this.mark && this.goMark(this.mark)
+    this.buildMarks(); addEventListener('resize', () => this.buildMarks())
   }
+  /** Well-known objects strung along the line, evenly spaced, so each is easy to touch. */
+  buildMarks() {
+    const r = this.railEl, h = r.querySelector('.track').getBoundingClientRect().height, few = h < 290, box = r.querySelector('.marks'); if (this.marks && this.few === few) return
+    this.few = few; this.marks = LANDMARKS.filter(l => (l[2] || !few) && this.C.byId.get(l[0])?.t !== undefined).map(l => ({ o: this.C.byId.get(l[0]), name: l[1] })); const n = this.marks.length; this.railJobs = []
+    box.replaceChildren(...this.marks.map((m, i) => {
+      const e = m.el = el('span', 'mk', `<canvas></canvas><b>${esc(m.name)}</b>`), c = e.firstChild; e.style.bottom = `${slot(i, n) * 100}%`; e.style.setProperty('--c', depthColor(m.o.t))
+      const paint = p => { const k = p.width * ({ galaxy: .27, nebula: .17, remnant: .15 }[m.o.type] ?? .09); c.width = c.height = 78; c.getContext('2d').drawImage(p, k, k, p.width - 2 * k, p.height - 2 * k, 0, 0, 78, 78) }, have = this.pics.get(m.o.id)
+      if (have) paint(have); else this.railJobs.push([m.o, el('canvas'), paint]); return e
+    }))
+    const ts = this.depths(); r.querySelector('.track').style.background = `linear-gradient(to top,${Array.from({ length: 13 }, (_, i) => depthColor(toDepth(ts, i / 12))).join(',')})`; this.rail()
+  }
+  depths() { return this.marks.map(m => m.o.t) }
+  railOpen(on) { this.railEl.classList.toggle('open', on); this.markPill() }
+  linger() { clearTimeout(this.rt); this.rt = setTimeout(() => { this.railOpen(false); this.readout(false) }, 2600) }
+  /** Take me there: turn the view to it, or point the way when the view is following the phone. */
+  goMark(m) { clearTimeout(this.rt); this.railOpen(false); this.readout(false); A.focusDepth(m.o.t); A.guideTo(m.o); this.markPill() }
+  markPill() {
+    const p = $('#mark'), m = this.mark, r = this.railEl, on = !!m && !!S.focus.want && !r.classList.contains('open') && !S.guide && !S.fly && !S.sweep && S.near !== m.o && !this.isOpen() && !this.bannerFn
+    r.classList.toggle('named', on); p.hidden = !on; if (!on || p.dataset.id === m.o.id && this.pillH === innerHeight) return
+    const b = r.querySelector('.track').getBoundingClientRect(); this.pillH = innerHeight; p.dataset.id = m.o.id; p.style.top = `${b.bottom - b.height * slot(this.marks.indexOf(m), this.marks.length) - 25}px`
+    p.innerHTML = `<span><b>${esc(m.name)}</b><small>${shortDist(m.o.ly)}</small></span>${I.target}`; p.setAttribute('aria-label', `Find ${m.name} in the sky`)
+  }
+  markBox() { const p = $('#mark'); if (p.hidden) return []; const y = parseFloat(p.style.top); return [[innerWidth - 62 - p.offsetWidth, y, innerWidth, y + 50]] }
   rail() {
-    const f = S.focus, r = this.railEl; if (!r) return; const th = r.querySelector('.thumb'); th.style.bottom = `${f.to * 100}%`; r.classList.toggle('all', !f.want); $('#rail-all').hidden = !f.want
+    const f = S.focus, r = this.railEl; if (!r || !this.marks) return; const th = r.querySelector('.thumb'), m = this.mark = f.want ? this.marks.find(m => Math.abs(m.o.t - f.to) < .0012) ?? null : null
+    this.marks.forEach(x => x.el.classList.toggle('on', x === m)); th.style.bottom = `${toSlider(this.depths(), f.to) * 100}%`; r.classList.toggle('all', !f.want); $('#rail-all').hidden = !f.want
     th.querySelector('b').textContent = f.want ? shortDist(this.nice(lyAt(f.to))) : ''; document.documentElement.style.setProperty('--depth', f.want ? depthColor(f.to) : '#fff0d0')
-    r.setAttribute('aria-valuenow', Math.round(f.to * 100)); r.setAttribute('aria-valuetext', f.want ? `${layerOf(f.to).name}, ${dist(this.nice(lyAt(f.to)))}` : 'All distances')
+    r.setAttribute('aria-valuenow', Math.round(f.to * 100)); r.setAttribute('aria-valuetext', m ? `${m.name}, ${dist(m.o.ly)}` : f.want ? `${layerOf(f.to).name}, ${dist(this.nice(lyAt(f.to)))}` : 'All distances'); this.markPill()
   }
   nice(ly) { const p = 10 ** (Math.floor(Math.log10(ly)) - 1); return Math.round(ly / p) * p }
   readout(on) {
-    const d = $('#depth'); d.classList.toggle('on', on); S.reading = on; if (!on) return; const t = S.focus.to, ly = this.nice(lyAt(t)), l = layerOf(t)
-    const gap = ly > .02 && ly < 3.5; d.children[0].textContent = gap ? 'The gap between' : l.name; d.children[1].textContent = dist(ly); d.children[2].textContent = gap ? 'Nothing but scattered comets out here, all the way to the next star.' : lightLeft(ly)
+    const d = $('#depth'); d.classList.toggle('on', on); S.reading = on; if (!on) return; document.body.classList.toggle('railing', this.railEl.classList.contains('open')); const m = this.mark, t = S.focus.to, ly = m ? m.o.ly : this.nice(lyAt(t)), l = layerOf(t)
+    const gap = !m && ly > .02 && ly < 3.5; d.children[0].textContent = m ? m.name : gap ? 'The gap between' : l.name; d.children[1].innerHTML = dist(ly).split(' ').map(w => `<span>${w}</span>`).join(' '); d.children[2].textContent = gap ? 'Nothing but scattered comets out here, all the way to the next star.' : lightLeft(ly)
   }
 
   // ------------------------------------------------------------ sheet mechanics

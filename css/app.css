@@ -30,19 +30,29 @@ body:not(.intro) #ui{animation:arrive .8s .5s backwards}@keyframes arrive{from{o
 #heading{margin:0;font-size:15px;white-space:nowrap;text-shadow:0 0 8px #05070d,0 0 3px #05070d;padding-right:6px;font-variant-numeric:tabular-nums}#heading b{font-weight:600}#heading span{color:var(--soft);margin-left:6px}.away #heading{display:none}
 
 /* depth rail */
-#rail{position:absolute;right:0;top:50%;height:min(48vh,430px);width:58px;transform:translateY(-54%);touch-action:none;cursor:ns-resize}
-.track{position:absolute;right:21px;top:0;bottom:0;width:2px;border-radius:2px;background:linear-gradient(to top,rgb(159,211,255),rgb(226,238,255) 30%,rgb(255,240,208) 48%,rgb(255,205,140) 64%,rgb(255,160,106) 80%,rgb(255,112,98));opacity:.75}
-.ticks i{position:absolute;right:17px;width:10px;height:1.5px;background:var(--text);opacity:.55;transform:translateY(50%)}
-.thumb{position:absolute;right:22px;bottom:50%;width:0;height:0;color:var(--depth);transition:opacity .3s}
-.thumb i{position:absolute;width:22px;height:22px;left:-11px;top:-11px;border-radius:50%;background:var(--ink);border:2px solid currentColor;box-shadow:0 0 18px -2px currentColor;transition:transform .25s var(--ease)}
-.thumb b{position:absolute;right:20px;top:-11px;font:600 13.5px/22px Figtree,sans-serif;white-space:nowrap;text-shadow:0 0 6px #000,0 0 2px #000}
-#rail.all .thumb i{background:currentColor;transform:scale(.5)}#rail.all .thumb{color:var(--soft)}
-#rail.drag .thumb i{transform:scale(1.35)}#rail.drag .thumb b{opacity:0}
-#rail-all{position:absolute;right:12px;top:calc(50% - .54*min(48vh,430px) - 54px);min-height:40px;padding:0 14px;font-size:14px;font-weight:500}
-.end{position:absolute;right:0;width:44px;text-align:center;font-size:12.5px;color:var(--soft);text-shadow:0 0 5px #05070d,0 0 2px #05070d}.e-far{top:-24px}.e-near{bottom:-24px}#rail:not(.all) .e-far{opacity:0}
+#rail{position:absolute;right:max(0px,calc(env(safe-area-inset-right) - 14px));top:50%;height:min(52vh,460px);width:62px;transform:translateY(-54%);touch-action:none;cursor:pointer}
+#rail::before{content:"";position:absolute;right:-20px;top:-36px;bottom:-36px;width:270px;background:linear-gradient(to left,rgba(4,7,14,.9) 30%,rgba(4,7,14,.66) 62%,transparent);-webkit-mask:linear-gradient(transparent,#000 9%,#000 91%,transparent);mask:linear-gradient(transparent,#000 9%,#000 91%,transparent);opacity:0;transition:opacity .25s;pointer-events:none}
+#rail.open::before{opacity:1}
+.track{position:absolute;right:25px;top:0;bottom:0;width:2px;border-radius:2px;opacity:.75}
+.mk{position:absolute;right:26px;width:0;height:0}
+.mk canvas{position:absolute;width:22px;height:22px;left:-11px;top:-11px;border-radius:50%;background:radial-gradient(circle,var(--c) 22%,#05070d 26%);box-shadow:0 0 0 1.5px var(--c),0 0 0 4px rgba(5,7,13,.6);transition:transform .22s var(--ease)}
+.mk b{position:absolute;right:19px;top:-14px;padding:0 6px;font-size:15px;line-height:28px;font-weight:550;white-space:nowrap;color:#e6e9f4;text-shadow:0 0 5px #04070e,0 0 2px #04070e;opacity:0;transform:translateX(12px);transform-origin:right;transition:opacity .2s,transform .25s var(--ease),color .2s;pointer-events:none}
+.open .mk b{opacity:1;transform:none;pointer-events:auto}
+.open .mk.on b{color:var(--c);font-weight:700;transform:translateX(-6px) scale(1.16)}.mk.on canvas{transform:scale(1.28)}
+.thumb{position:absolute;right:26px;bottom:50%;width:0;height:0;color:var(--depth)}
+.thumb i{position:absolute;width:36px;height:36px;left:-18px;top:-18px;border-radius:50%;background:rgba(5,7,13,.45);border:2px solid currentColor;box-shadow:0 0 18px -2px currentColor}
+.thumb b{position:absolute;right:26px;top:-11px;font:600 13.5px/22px Figtree,sans-serif;white-space:nowrap;text-shadow:0 0 6px #000,0 0 2px #000}
+#rail.all .thumb{color:var(--soft)}#rail.all .thumb i{box-shadow:none;opacity:.6}
+#rail.open .thumb b,#rail.named .thumb b{opacity:0}
+#mark{position:absolute;right:calc(56px + max(0px,env(safe-area-inset-right) - 14px));height:50px;padding:0 13px 0 18px;border-radius:25px;display:flex;align-items:center;gap:13px;text-align:left;background:var(--panel);animation:markin .3s var(--ease)}
+#mark[hidden]{display:none}#mark b{display:block;font-size:16px;line-height:1.2;font-weight:650;color:var(--depth);white-space:nowrap}#mark small{display:block;font-size:13.5px;line-height:1.25;color:var(--soft)}#mark svg{width:24px;height:24px}
+@keyframes markin{from{opacity:0;transform:translateX(14px)}}
+.sheeted #mark,.quiet #mark{opacity:0;pointer-events:none}
+#rail-all{position:absolute;right:12px;top:calc(50% - .54*min(52vh,460px) - 62px);min-height:40px;padding:0 14px;font-size:14px;font-weight:500}
+.end{position:absolute;right:4px;width:44px;text-align:center;font-size:12.5px;color:var(--soft);text-shadow:0 0 5px #05070d,0 0 2px #05070d}.e-far{top:-26px}.e-near{bottom:-26px}#rail:not(.all) .e-far{opacity:0}
 
 #depth{position:absolute;left:24px;right:76px;top:50%;transform:translateY(-50%);pointer-events:none;opacity:0;transition:opacity .35s;color:var(--depth);text-shadow:0 0 24px rgba(3,5,12,.95),0 0 6px rgba(3,5,12,.9)}
-#depth.on{opacity:1}
+#depth.on{opacity:1}.railing #depth{right:206px}.railing #depth .d-dist{font-size:clamp(25px,7.2vw,54px)}#depth span{white-space:nowrap}.railing #depth .d-then{font-size:16px}
 .d-layer{font-size:17px;font-weight:500}.d-dist{font-size:clamp(34px,10.5vw,58px);line-height:1.04;font-weight:400;letter-spacing:-.02em;margin:2px 0 10px;text-wrap:balance}.d-then{font-size:17px;line-height:1.35;color:var(--text);max-width:21em;text-wrap:balance}
 
 /* what you are pointing at */

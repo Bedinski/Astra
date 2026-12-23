@@ -9,7 +9,7 @@ Astra is a web app. There is nothing to install, no account and no paid service 
 ## What it does
 
 - **Points where you point.** Compass, gyroscope and location line the sky up with your surroundings. You can also explore by touch, or lay the sky over the camera.
-- **Shows distance as a place you can go.** Drag the depth rail to pull focus from the solar system out through nearby stars, the Milky Way and its neighbours to the deep universe. Near things are ice blue and far things redden, the way light does as space stretches.
+- **Shows distance as a place you can go.** Drag the depth rail, or touch one of the well-known objects along it, to pull focus from the solar system out through nearby stars, the Milky Way and its neighbours to the deep universe. Near things are ice blue and far things redden, the way light does as space stretches.
 - **Goes well past stars.** 83,509 stars, about 3,300 nebulae, clusters and galaxies, 477 asteroids and comets, and a hand-written set of black holes, supernovae, pulsars, quasars, exoplanet hosts and interstellar visitors.
 - **Lets you look closely.** Tap anything for a live 3D close-up you can turn with a finger, how far away it is, and what was happening on Earth when its light set out.
 - **Helps you find things.** Search, Tonight (what is worth going outside for), five guided journeys, an arrow that leads you to any object, and a time control that runs the sky forwards or back.
